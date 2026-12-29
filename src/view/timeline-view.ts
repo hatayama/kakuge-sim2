@@ -1,0 +1,207 @@
+import { actionSpecOf, phasesOf } from '../battle/index.ts';
+import type { ActionKind, BattleObservation, TimelineSegment } from '../battle/index.ts';
+import { CanvasSurface } from './canvas-surface.ts';
+import { ACCENT_COLOR, BAND_COLORS, BAND_LABELS, CPU_COLOR, FONT_FAMILY, PLAYER_COLOR } from './theme.ts';
+import type { BandKind } from './theme.ts';
+
+const VISIBLE_FRAMES: number = 130;
+const NOW_RATIO: number = 0.45;
+const LANE_LABEL_WIDTH: number = 64;
+const HEADER_HEIGHT: number = 20;
+const LANE_GAP: number = 6;
+const GRID_FRAMES: number = 10;
+
+interface Lane {
+  readonly y: number;
+  readonly height: number;
+}
+
+interface Band {
+  readonly kind: BandKind;
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface TimelineFrame {
+  readonly observation: BattleObservation;
+  /** 描画用の時刻（フレーム）。小数を含む */
+  readonly time: number;
+  readonly preview: ActionKind | null;
+}
+
+/** お互いの行動を上下に並べ、隙の長さと、これから出す技の当たる時刻を見比べられるようにする */
+export class TimelineView {
+  readonly #surface: CanvasSurface;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.#surface = new CanvasSurface(canvas);
+  }
+
+  draw(frame: TimelineFrame): void {
+    this.#surface.beginFrame();
+    const { width, height }: CanvasSurface = this.#surface;
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    const laneHeight: number = (height - HEADER_HEIGHT - LANE_GAP) / 2;
+    const playerLane: Lane = { y: HEADER_HEIGHT, height: laneHeight };
+    const cpuLane: Lane = { y: HEADER_HEIGHT + laneHeight + LANE_GAP, height: laneHeight };
+
+    context.save();
+    context.beginPath();
+    context.rect(LANE_LABEL_WIDTH, 0, width - LANE_LABEL_WIDTH, height);
+    context.clip();
+    this.#drawGrid(playerLane, frame.time);
+    this.#drawGrid(cpuLane, frame.time);
+    this.#drawSegments(playerLane, frame.observation.self.timeline, frame.time);
+    this.#drawSegments(cpuLane, frame.observation.opponent.timeline, frame.time);
+    this.#drawPreview(playerLane, frame);
+    this.#drawNow(frame.time);
+    context.restore();
+
+    this.#drawLaneLabel(playerLane, 'あなた', PLAYER_COLOR);
+    this.#drawLaneLabel(cpuLane, 'CPU', CPU_COLOR);
+  }
+
+  #toX(frame: number, time: number): number {
+    const laneWidth: number = this.#surface.width - LANE_LABEL_WIDTH;
+    return LANE_LABEL_WIDTH + laneWidth * NOW_RATIO + ((frame - time) * laneWidth) / VISIBLE_FRAMES;
+  }
+
+  #drawLaneLabel(lane: Lane, text: string, color: string): void {
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    context.fillStyle = color;
+    context.font = `700 13px ${FONT_FAMILY}`;
+    context.textAlign = 'left';
+    context.textBaseline = 'middle';
+    context.fillText(text, 4, lane.y + lane.height / 2);
+  }
+
+  #drawGrid(lane: Lane, time: number): void {
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    context.fillStyle = '#1c1f2e';
+    context.fillRect(LANE_LABEL_WIDTH, lane.y, this.#surface.width, lane.height);
+    context.fillStyle = '#2d3147';
+    const first: number = Math.max(0, Math.ceil((time - VISIBLE_FRAMES) / GRID_FRAMES) * GRID_FRAMES);
+    for (let frame: number = first; frame <= time + VISIBLE_FRAMES; frame += GRID_FRAMES) {
+      context.fillRect(this.#toX(frame, time), lane.y, 1, lane.height);
+    }
+  }
+
+  #drawSegments(lane: Lane, segments: readonly TimelineSegment[], time: number): void {
+    for (const segment of segments) {
+      const end: number = segment.kind === 'hidden' ? time : segment.endFrame;
+      if (end < time - VISIBLE_FRAMES) {
+        continue;
+      }
+      for (const band of bandsOf(segment, end)) {
+        this.#drawBand(lane, band, time);
+      }
+      this.#drawTitle(lane, segment, end, time);
+    }
+  }
+
+  #drawBand(lane: Lane, band: Band, time: number): void {
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    const x: number = this.#toX(band.start, time);
+    const width: number = this.#toX(band.end, time) - x;
+    context.fillStyle = BAND_COLORS[band.kind];
+    context.fillRect(x, lane.y, Math.max(0, width - 1), lane.height);
+    if (band.kind === 'hidden') {
+      return;
+    }
+    context.fillStyle = '#ffffff';
+    context.font = `600 12px ${FONT_FAMILY}`;
+    context.textAlign = 'center';
+    context.textBaseline = 'alphabetic';
+    const length: string = String(Math.round(band.end - band.start));
+    const detailed: string = `${BAND_LABELS[band.kind]} ${length}`;
+    const text: string = context.measureText(detailed).width + 6 <= width ? detailed : length;
+    if (context.measureText(text).width + 2 <= width) {
+      context.fillText(text, x + width / 2, lane.y + lane.height - 7);
+    }
+  }
+
+  #drawTitle(lane: Lane, segment: TimelineSegment, end: number, time: number): void {
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    const x: number = Math.max(LANE_LABEL_WIDTH, this.#toX(segment.startFrame, time));
+    const width: number = this.#toX(end, time) - x;
+    const title: string = titleOf(segment);
+    context.font = `700 12px ${FONT_FAMILY}`;
+    context.textAlign = 'left';
+    context.textBaseline = 'alphabetic';
+    if (context.measureText(title).width + 6 > width) {
+      return;
+    }
+    context.fillStyle = '#ffffff';
+    context.fillText(title, x + 4, lane.y + 15);
+  }
+
+  #drawPreview(lane: Lane, { observation, time, preview }: TimelineFrame): void {
+    if (preview === null || !observation.self.isChoosing) {
+      return;
+    }
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    context.globalAlpha = 0.55;
+    const segment: TimelineSegment = {
+      kind: 'action',
+      action: preview,
+      startFrame: observation.frame,
+      endFrame: observation.frame + actionSpecOf(preview).total,
+      isInterrupted: false,
+    };
+    this.#drawSegments(lane, [segment], time);
+    context.globalAlpha = 1;
+    this.#drawImpactLine(preview, observation.frame, time);
+  }
+
+  /** 攻撃の当たる時刻を両方の段に引き、相手の隙に間に合うかを目で確かめられるようにする */
+  #drawImpactLine(preview: ActionKind, start: number, time: number): void {
+    const startup: number | undefined = actionSpecOf(preview).attack?.active.first;
+    if (startup === undefined) {
+      return;
+    }
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    const x: number = this.#toX(start + startup, time);
+    context.fillStyle = BAND_COLORS.active;
+    context.fillRect(x - 1, HEADER_HEIGHT - 4, 2, this.#surface.height);
+    context.fillStyle = '#ff8f92';
+    context.font = `700 12px ${FONT_FAMILY}`;
+    context.textAlign = 'left';
+    context.textBaseline = 'alphabetic';
+    context.fillText(`${startup}F後に当たる`, x + 4, HEADER_HEIGHT - 6);
+  }
+
+  #drawNow(time: number): void {
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    const x: number = this.#toX(time, time);
+    context.fillStyle = ACCENT_COLOR;
+    context.fillRect(x - 1.5, HEADER_HEIGHT - 4, 3, this.#surface.height);
+    context.font = `700 12px ${FONT_FAMILY}`;
+    context.textAlign = 'right';
+    context.textBaseline = 'alphabetic';
+    context.fillText(`今 ${Math.floor(time)}F`, x - 4, HEADER_HEIGHT - 6);
+  }
+}
+
+function titleOf(segment: TimelineSegment): string {
+  switch (segment.kind) {
+    case 'hidden':
+      return BAND_LABELS.hidden;
+    case 'stun':
+      return '';
+    case 'action':
+      return actionSpecOf(segment.action).label;
+  }
+}
+
+function bandsOf(segment: TimelineSegment, end: number): readonly Band[] {
+  if (segment.kind !== 'action') {
+    return [{ kind: segment.kind, start: segment.startFrame, end }];
+  }
+  return phasesOf(segment.action)
+    .map((span): Band => ({
+      kind: span.phase,
+      start: segment.startFrame + span.first - 1,
+      end: Math.min(end, segment.startFrame + span.last),
+    }))
+    .filter((band: Band): boolean => band.end > band.start);
+}

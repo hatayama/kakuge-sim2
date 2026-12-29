@@ -1,0 +1,32 @@
+import { REACTION_FRAMES } from '../battle/index.ts';
+import { createElement } from './dom.ts';
+
+const RULES: readonly string[] = [
+  '硬直が解けた側から、行動を1つ選びます。隙の短い技ほど、先に次の行動を選べます。',
+  `相手の動きは${REACTION_FRAMES}F遅れて見えます。それより新しい動きは「？」で、終わったかどうかも分かりません。攻撃が当たると、その時点までの動きがすべて見えます。`,
+  'ボタンにカーソルを乗せると、攻撃が何F後に当たるかと、届く長さが分かります。',
+  '前進は相手に近づく向き、後退は離れる向きです。ガードはありません。',
+];
+
+const MATCHUPS: readonly (readonly [string, string])[] = [
+  ['小攻撃', '出が速く、近くの大攻撃や待ちに勝つ。2発目が前転の隙に当たる'],
+  ['大攻撃', 'とても長く届き、痛い。その場回避の隙にも当たる。空振りすると大攻撃で返される'],
+  ['その場回避', '攻撃をかわす。小攻撃をかわすと、小攻撃で反撃できる'],
+  ['前転', '大攻撃をすり抜けて懐や背後に入り、大攻撃で反撃できる'],
+  ['後転', '大きく離れる。壁際では離れられない'],
+  ['後退', '間合いの先端で攻撃を空振りさせて、大攻撃で反撃できる'],
+];
+
+export function createHelpDialog(): HTMLDialogElement {
+  const dialog: HTMLDialogElement = createElement('dialog', 'help');
+  const rules: HTMLElement = createElement('ul', 'help__rules');
+  rules.append(...RULES.map((rule: string): HTMLElement => createElement('li', '', rule)));
+  const matchups: HTMLElement = createElement('dl', 'help__matchups');
+  for (const [name, description] of MATCHUPS) {
+    matchups.append(createElement('dt', '', name), createElement('dd', '', description));
+  }
+  const close: HTMLButtonElement = createElement('button', 'tools__button', '閉じる');
+  close.addEventListener('click', (): void => dialog.close());
+  dialog.append(createElement('h2', '', '遊び方'), rules, createElement('h2', '', '技の役割'), matchups, close);
+  return dialog;
+}
