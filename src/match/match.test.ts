@@ -304,6 +304,41 @@ describe('見えていなかった動き', () => {
   });
 });
 
+describe('相手が動けるようになる瞬間', () => {
+  function freedOf(updates: readonly MatchUpdate[]): readonly TimelineSegment[] {
+    return updates.flatMap(({ opponentFreed }: MatchUpdate): readonly TimelineSegment[] => (opponentFreed === null ? [] : [opponentFreed]));
+  }
+
+  /** 相手も技ごとに決まったフレームで動けるようになることが、自分の技の途中でも分かるようにする */
+  it('自分が技の途中でも、相手の技が終わったフレームちょうどで止まる', () => {
+    const match: Match = startedWith(ROLL_AT_28, 'large');
+    let update: MatchUpdate = match.advance(300);
+    while (update.opponentFreed === null && !match.isPlayerTurn) {
+      update = match.advance(300);
+    }
+    expect(update.opponentFreed).toMatchObject({ kind: 'action', action: 'rollForward', startFrame: 28, endFrame: 28 + 38 });
+    expect(match.observe().frame).toBe(28 + 38);
+    expect(match.isPlayerTurn).toBe(false);
+  });
+
+  /** 当てたあと、どちらが先に動けるのかを見比べられるようにする */
+  it('のけぞりが終わったフレームでも止まる', () => {
+    const match: Match = matchWith(ALWAYS_WAIT, 'forward', 'small');
+    match.resize(0, 57);
+    match.run();
+    playOn(match);
+    match.add('spotDodge');
+    match.run();
+    // 小攻撃は60Fに出して90Fに終わり、相手はその2F後まで動けない
+    expect(freedOf(playOn(match))).toMatchObject([{ kind: 'stun', endFrame: 92 }]);
+  });
+
+  /** 見えていない相手が動けるようになったことまで伝えると、待ちや歩きの長さが読めてしまう */
+  it('見えていない相手が動けるようになっても、知らせない', () => {
+    expect(freedOf(playOn(startedWith(ALWAYS_WAIT, 'large')))).toEqual([]);
+  });
+});
+
 describe('空振り', () => {
   /** 当たらなかった理由を、相手の動きが見える時刻まで待ってから伝えることを確かめる */
   it('届かなかった攻撃は、そのときの相手が見えてから、どれだけ離れていたかを伝える', () => {

@@ -26,6 +26,12 @@ export interface Pose {
 /** 柄を握る両手の間隔 */
 const HILT_GRIP_SPACING: number = 0.15;
 
+/**
+ * のけぞりから構えに戻る時間。
+ * 当てた側が動けるようになる前に戻り始めると、相手が立ち直るのを待っているように見える。
+ */
+const STUN_RISE_FRAMES: number = 2;
+
 /** 歩き1歩ぶんの長さ。長く歩くときはくり返す */
 const STRIDE_FRAMES: number = 10;
 
@@ -184,6 +190,7 @@ export function poseOfStun(elapsed: number, total: number): Pose {
       { at: 0, pose: FLINCH },
       { at: total * 0.35, pose: FLINCH },
       { at: total * 0.6, pose: HUNCH },
+      { at: total - STUN_RISE_FRAMES, pose: HUNCH },
       { at: total, pose: STANCE },
     ],
     elapsed,

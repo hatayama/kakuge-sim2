@@ -144,7 +144,7 @@ button {
   color: #14161f;
 }
 
-.hud__turn--replay {
+.hud__turn--stopped {
   background: var(--cpu);
   color: #14161f;
 }

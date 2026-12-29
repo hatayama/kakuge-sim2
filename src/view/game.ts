@@ -18,6 +18,8 @@ import { TimelineView } from './timeline-view.ts';
 const FRAMES_PER_SECOND: number = 60;
 /** 命中の瞬間に止める時間。大攻撃は長く止めて、一撃の重さを出す */
 const HIT_STOP_MS: Readonly<Record<AttackKind, number>> = { small: 350, large: 800 };
+/** 相手が先に動けるようになったときに止める時間 */
+const OPPONENT_FREED_STOP_MS: number = 500;
 /** 斬られた理由を、連打で読み飛ばさないように最低限見せる時間 */
 const LESSON_MIN_MS: number = 700;
 /** タブを離れて戻ったときに、溜まった時間を一気に進めないための上限 */
@@ -64,6 +66,8 @@ class Game {
   /** 斬られた理由を見せて止まっている間の、見比べる行動。止まっていなければnull */
   #lessonFocus: ClashFocus | null = null;
   #replay: Replay | null = null;
+  /** 相手が先に動けることを知らせて止まっているのは、この時刻まで */
+  #opponentFreedUntil: number = 0;
   #lastTick: number = 0;
 
   constructor(root: HTMLElement) {
@@ -231,7 +235,11 @@ class Game {
     return this.#match.isPlayerTurn && !this.#match.isFinished && !this.#isStopped(now);
   }
 
-  #present({ events, whiff }: MatchUpdate, now: number): void {
+  #present({ events, whiff, opponentFreed }: MatchUpdate, now: number): void {
+    if (opponentFreed !== null) {
+      this.#opponentFreedUntil = now + OPPONENT_FREED_STOP_MS;
+      this.#frozenUntil = Math.max(this.#frozenUntil, this.#opponentFreedUntil);
+    }
     if (whiff !== null) {
       this.#hud.say(narrateWhiff(whiff), now);
     }
@@ -294,9 +302,16 @@ class Game {
     this.#timeline.draw({
       observation, time, plan, focus: this.#lessonFocus, replayedUntil: replay?.cursor ?? null, deltaSeconds,
     });
-    this.#hud.update({ observation, isPlayerTurn: this.#match.isPlayerTurn, replayCaption: replay?.caption ?? null, now });
+    this.#hud.update({ observation, isPlayerTurn: this.#match.isPlayerTurn, stopCaption: this.#stopCaption(now), now });
     this.#hud.setLessonDismissible(now >= this.#frozenUntil);
     this.#showResult(observation, now);
+  }
+
+  #stopCaption(now: number): string | null {
+    if (this.#replay !== null) {
+      return this.#replay.caption;
+    }
+    return now < this.#opponentFreedUntil ? '相手が先に動ける' : null;
   }
 
   #showResult(observation: BattleObservation, now: number): void {
@@ -315,6 +330,7 @@ class Game {
     this.#match = createMatch();
     this.#selected = null;
     this.#replay = null;
+    this.#opponentFreedUntil = 0;
     this.#frozenUntil = 0;
     this.#stage.reset();
     this.#hud.clearMessage();

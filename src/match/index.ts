@@ -9,6 +9,7 @@ import type {
   ForecastStep,
   MovementChoice,
   RunningMovement,
+  TimelineSegment,
 } from '../battle/index.ts';
 import { chooseCpuAction, shouldCpuCutShort } from '../cpu/index.ts';
 import { countSighted, revealBetween, whiffOf } from './reveal.ts';
@@ -32,9 +33,11 @@ export interface MatchUpdate {
   readonly reveal: Reveal | null;
   /** 自分の攻撃が届かなかったと分かったときだけ持つ。相手が見えてから伝えるので、振った瞬間より遅れる */
   readonly whiff: Whiff | null;
+  /** プレイヤーがまだ動けないうちに、相手が動けるようになったときだけ持つ、終わったばかりの相手の行動。見えていない間は知らせない */
+  readonly opponentFreed: TimelineSegment | null;
 }
 
-const NOTHING_HAPPENED: MatchUpdate = { events: [], reveal: null, whiff: null };
+const NOTHING_HAPPENED: MatchUpdate = { events: [], reveal: null, whiff: null, opponentFreed: null };
 
 /** 予定の1つ。先頭には、続けている途中の待つ・歩くが入ることがある */
 export interface PlanItem {
@@ -188,7 +191,7 @@ export class Match {
     while (this.#pendingFrames >= 1 && !this.#isPlayerTurn && !this.isFinished) {
       this.#pendingFrames--;
       const update: MatchUpdate = this.#step();
-      if (update.events.length > 0 || update.reveal !== null || update.whiff !== null) {
+      if (hasNews(update)) {
         this.#pendingFrames = 0;
         return update;
       }
@@ -220,7 +223,12 @@ export class Match {
     const after: BattleObservation = this.observe();
     this.#news = newsOf(events) ?? (countSighted(after) > countSighted(before) ? 'sighted' : this.#news);
     this.#pauseIfNeeded();
-    return { events, reveal: revealBetween(before, after, events), whiff: this.#settleSwing(events, after) };
+    return {
+      events,
+      reveal: revealBetween(before, after, events),
+      whiff: this.#settleSwing(events, after),
+      opponentFreed: this.#isPlayerTurn ? null : justFreed(after),
+    };
   }
 
   /** 当たる・避けられる・潰されるのどれでもなく終わった攻撃を、相手が見えた時点で空振りとみなす */
@@ -275,6 +283,15 @@ export class Match {
     // 負の番号を配列に渡すと、後ろから数えた別の予定を指してしまう
     return position < 0 ? this.#queue.length : position;
   }
+}
+
+function hasNews({ events, reveal, whiff, opponentFreed }: MatchUpdate): boolean {
+  return events.length > 0 || reveal !== null || whiff !== null || opponentFreed !== null;
+}
+
+/** 動けるようになったと確実に分かる相手が、直前までしていたこと */
+function justFreed({ opponent, outcome }: BattleObservation): TimelineSegment | null {
+  return opponent.isChoosing && outcome === null ? (opponent.timeline.at(-1) ?? null) : null;
 }
 
 function defaultChoiceOf(action: ActionKind): Choice {

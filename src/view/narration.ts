@@ -71,6 +71,11 @@ function toMeters(centimeters: number): string {
   return `${(centimeters / 100).toFixed(1)}m`;
 }
 
+/** 技ごとに決まった長さが終わり、動けるようになったこと */
+export function describeFreed(finished: Exclude<TimelineSegment, HiddenSegment>): string {
+  return `${nameOf(finished)}${finished.endFrame - finished.startFrame}F終わり：動ける`;
+}
+
 /** 今どちらの番で、相手がどんな状態かを説明する */
 export function describeTurn(observation: BattleObservation, isPlayerTurn: boolean): string {
   if (observation.outcome !== null) {

@@ -1,6 +1,7 @@
 import { REACTION_FRAMES, STAGE_HALF_WIDTH, actionSpecOf, phaseAt } from '../battle/index.ts';
 import type { AttackSpec, BattleObservation, FighterObservation, ForecastStep, TimelineSegment } from '../battle/index.ts';
 import { CanvasSurface } from './canvas-surface.ts';
+import { describeFreed } from './narration.ts';
 import { SILHOUETTE_LOOK, paintBladeTrail, paintFighter } from './fighter-painter.ts';
 import type { FighterLook } from './fighter-painter.ts';
 import { Puppet } from './puppet.ts';
@@ -24,6 +25,7 @@ const TRAIL_SAMPLES: number = 10;
 const SPARK_DURATION_MS: number = 320;
 const TAG_HEIGHT: number = 18;
 const TAG_GAP: number = 4;
+const FREED_COLOR: string = '#23784a';
 /** 上の体力や番の表示が占める高さ。低い画面では1段に詰めて表示している */
 const HUD_BOTTOM: number = 74;
 const COMPACT_HUD_BOTTOM: number = 40;
@@ -36,7 +38,7 @@ interface Spark {
   readonly bornAt: number;
 }
 
-/** 硬直が解けるまでの残りを、頭上に出す札 */
+/** 動けるまでの残りか、動けるようになったことを、頭上に出す札 */
 interface RemainingTag {
   readonly x: number;
   readonly width: number;
@@ -274,18 +276,21 @@ export class StageView {
     puppet: Puppet,
     time: number,
   ): RemainingTag | null {
-    const segment: TimelineSegment | undefined = fighter.isChoosing ? undefined : fighter.timeline.at(-1);
+    const segment: TimelineSegment | undefined = fighter.timeline.at(-1);
     if (segment === undefined || segment.kind === 'hidden') {
       return null;
+    }
+    const x: number = this.#toScreenX(camera, puppet.x);
+    if (fighter.isChoosing) {
+      const freed: string = describeFreed(segment);
+      return { x, width: context.measureText(freed).width + 12, text: freed, color: FREED_COLOR };
     }
     const band: BandKind | null = bandAt(segment, time - segment.startFrame);
     if (band !== 'recovery' && band !== 'stun' && band !== 'turn') {
       return null;
     }
     const text: string = `${BAND_LABELS[band]} あと${Math.ceil(segment.endFrame - time)}F`;
-    return {
-      x: this.#toScreenX(camera, puppet.x), width: context.measureText(text).width + 12, text, color: BAND_COLORS[band],
-    };
+    return { x, width: context.measureText(text).width + 12, text, color: BAND_COLORS[band] };
   }
 
   /** 正体が見えるまでの残り時間を、輪の減り方で示す */
