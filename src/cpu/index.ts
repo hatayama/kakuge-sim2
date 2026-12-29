@@ -6,14 +6,12 @@ type Weights = Readonly<Partial<Record<ActionKind, number>>>;
 /** 見えている隙を狩る確率。1にすると機械的に狩り続けて、人が勝てなくなる */
 const PUNISH_RATE: number = 0.75;
 
-const NEAR_WEIGHTS: Weights = { small: 40, large: 14, spotDodge: 18, wait: 12, rollForward: 8, back: 7, rollBack: 3 };
-const MIDDLE_WEIGHTS: Weights = { large: 26, spotDodge: 6, wait: 20, rollForward: 10, back: 10, forward: 28 };
-const FAR_WEIGHTS: Weights = { wait: 22, rollForward: 10, back: 4, forward: 64 };
-
-/** 相手が何かの途中で、まだ小攻撃が来ていない。残る候補は大攻撃か回避なので、隙を狙いにいく */
-const NEAR_COMMITTED_WEIGHTS: Weights = { small: 50, wait: 28, large: 10, spotDodge: 12 };
-/** 相手が何かの途中で、小攻撃の届かない所にいる。空振りの隙に長い大攻撃を狙う */
-const MIDDLE_COMMITTED_WEIGHTS: Weights = { large: 55, wait: 25, back: 10, forward: 10 };
+/** 小攻撃が届く間合い */
+const NEAR_WEIGHTS: Weights = { wait: 12, small: 42, large: 10, spotDodge: 18, rollForward: 8, back: 7, rollBack: 3 };
+/** 大攻撃だけが届く間合いと、その一歩外。不用意に歩くと斬られるので、すり抜けを混ぜる */
+const MIDDLE_WEIGHTS: Weights = { wait: 22, large: 28, spotDodge: 8, rollForward: 26, back: 8, forward: 8 };
+const EDGE_WEIGHTS: Weights = { wait: 30, rollForward: 30, back: 6, forward: 34 };
+const FAR_WEIGHTS: Weights = { wait: 22, back: 4, forward: 74 };
 
 /** 癖として数える技。歩きと待ちは間合いの調整なので数えない */
 type HabitKind = Exclude<ActionKind, 'back' | 'wait' | 'forward'>;
@@ -29,11 +27,20 @@ const NEAR_COUNTERS: Counters = {
 };
 const MIDDLE_COUNTERS: Counters = {
   small: ['large', 'back'],
-  large: ['rollForward', 'forward'],
+  large: ['rollForward'],
   spotDodge: ['large', 'wait'],
   rollForward: ['wait'],
   rollBack: ['forward'],
 };
+const EDGE_COUNTERS: Counters = {
+  small: ['forward'],
+  large: ['rollForward'],
+  spotDodge: ['forward'],
+  rollForward: ['wait'],
+  rollBack: ['forward'],
+};
+/** 相手が一歩踏み込めば大攻撃が届く、間合いのすぐ外の幅 */
+const EDGE_MARGIN: number = 40;
 const HABIT_MEMORY: number = 6;
 const HABIT_MIN_SAMPLES: number = 2;
 /** 癖への対策に割く割合。1にすると対策そのものが読まれて、裏をかかれ続ける */
@@ -59,25 +66,18 @@ function strongestOf(attacks: readonly AttackKind[]): AttackKind | null {
   return attacks[0] ?? null;
 }
 
-function weightsFor(observation: BattleObservation): Weights {
-  const isNear: boolean = observation.distance <= reachOf('small');
-  if (!isNear && observation.distance > reachOf('large')) {
-    return FAR_WEIGHTS;
+function weightsFor({ distance, opponent }: BattleObservation): Weights {
+  const habits: readonly HabitKind[] = recentHabitsOf(opponent.timeline);
+  if (distance <= reachOf('small')) {
+    return withCounters(NEAR_WEIGHTS, NEAR_COUNTERS, habits);
   }
-  if (isOpponentCommitted(observation)) {
-    return isNear ? NEAR_COMMITTED_WEIGHTS : MIDDLE_COMMITTED_WEIGHTS;
+  if (distance <= reachOf('large')) {
+    return withCounters(MIDDLE_WEIGHTS, MIDDLE_COUNTERS, habits);
   }
-  const habits: readonly HabitKind[] = recentHabitsOf(observation.opponent.timeline);
-  return isNear
-    ? withCounters(NEAR_WEIGHTS, NEAR_COUNTERS, habits)
-    : withCounters(MIDDLE_WEIGHTS, MIDDLE_COUNTERS, habits);
-}
-
-/** 正体の分からない行動が、小攻撃の発生より長く続いているか */
-function isOpponentCommitted(observation: BattleObservation): boolean {
-  const current: TimelineSegment | undefined = observation.opponent.timeline.at(-1);
-  const smallStartup: number = actionSpecOf('small').attack?.active.first ?? 0;
-  return current?.kind === 'hidden' && observation.frame - current.startFrame >= smallStartup;
+  if (distance <= reachOf('large') + EDGE_MARGIN) {
+    return withCounters(EDGE_WEIGHTS, EDGE_COUNTERS, habits);
+  }
+  return FAR_WEIGHTS;
 }
 
 function withCounters(base: Weights, counters: Counters, habits: readonly HabitKind[]): Weights {
