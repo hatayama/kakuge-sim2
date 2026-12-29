@@ -33,6 +33,11 @@ button {
   font: inherit;
   color: inherit;
   cursor: pointer;
+  /* 素早く続けて押したときに、画面の拡大や文字の選択が起きるのを防ぐ */
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 :focus-visible {
@@ -157,6 +162,7 @@ button {
   opacity: 0;
   transition: opacity 150ms;
   pointer-events: none;
+  z-index: 1;
 }
 
 .hud__message--visible {
@@ -191,6 +197,7 @@ button {
   place-content: center;
   justify-items: center;
   gap: 16px;
+  z-index: 2;
   background: rgb(18 20 28 / 62%);
 }
 
@@ -280,8 +287,11 @@ button {
   text-align: center;
 }
 
-.action:hover {
-  background: var(--button-hover);
+/* タッチ画面では、押したあとも色が残って選択中に見えるため、カーソルのある環境に限る */
+@media (hover: hover) {
+  .action:hover {
+    background: var(--button-hover);
+  }
 }
 
 .action[aria-disabled='true'] {
@@ -362,29 +372,177 @@ button {
   font-weight: 700;
 }
 
+@media (hover: none) {
+  .action__key {
+    display: none;
+  }
+}
+
+/* スマホ：ページをスクロールせずに、8つのボタンすべてへ指が届くようにする */
 @media (max-width: 860px) {
-  .panel {
-    grid-template-columns: 1fr;
+  #app {
+    grid-template-rows: minmax(0, 1fr) auto auto;
+    min-height: 0;
+  }
+
+  .hud {
+    inset: 8px 10px auto;
     gap: 8px;
-  }
-
-  .actions--technique {
-    grid-template-columns: repeat(3, 1fr);
-  }
-
-  .action {
-    min-height: 64px;
-  }
-
-  .action__detail {
-    font-size: 10px;
   }
 
   .hud__center {
     min-width: 0;
   }
 
+  .hud__turn,
+  .hud__distance {
+    padding: 3px 8px;
+    font-size: 12px;
+    text-align: center;
+  }
+
+  .hud__message {
+    width: max-content;
+    max-width: 96%;
+    padding: 4px 10px;
+    font-size: 14px;
+  }
+
+  /* 上に置くとキャラの頭に被るので、地面の部分に収める */
   .tools {
-    top: 92px;
+    top: auto;
+    right: 10px;
+    bottom: 5px;
+    gap: 6px;
+  }
+
+  .tools__button {
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+
+  .timeline {
+    padding: 6px 10px 0;
+  }
+
+  .timeline__canvas {
+    height: 96px;
+  }
+
+  .legend {
+    gap: 2px 9px;
+    font-size: 10px;
+  }
+
+  .legend__item::before {
+    width: 9px;
+    height: 9px;
+    margin-right: 3px;
+  }
+
+  .panel {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    padding: 8px 10px 10px;
+  }
+
+  .actions {
+    display: contents;
+  }
+
+  .action {
+    gap: 2px;
+    min-height: 68px;
+    padding: 14px 2px 4px;
+  }
+
+  .action__name {
+    font-size: 15px;
+  }
+
+  .action__detail {
+    font-size: 10px;
+    line-height: 1.35;
+  }
+
+  .action__badge {
+    right: 5px;
+    top: 3px;
+    font-size: 10px;
+  }
+}
+
+/* 横向きのスマホ：高さが足りないので、ボタンを1列に並べて対戦画面を残す */
+@media (max-height: 480px) and (orientation: landscape) {
+  #app {
+    grid-template-rows: minmax(0, 1fr) auto auto;
+    min-height: 0;
+  }
+
+  .hud__center {
+    display: flex;
+  }
+
+  .hud__name {
+    margin-bottom: 1px;
+    font-size: 12px;
+  }
+
+  .hud__hp {
+    height: 11px;
+  }
+
+  .hud__message {
+    bottom: 2px;
+  }
+
+  .tools {
+    top: auto;
+    bottom: 2px;
+  }
+
+  .tools__button {
+    padding: 2px 8px;
+    font-size: 11px;
+  }
+
+  .legend {
+    display: none;
+  }
+
+  .timeline {
+    padding-top: 2px;
+  }
+
+  .timeline__canvas {
+    height: 76px;
+  }
+
+  .panel {
+    grid-template-columns: repeat(8, 1fr);
+    padding: 5px 10px 6px;
+  }
+
+  .actions {
+    display: contents;
+  }
+
+  .action {
+    min-height: 56px;
+    padding: 12px 2px 3px;
+  }
+
+  .action__name {
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 380px) {
+  .action__name {
+    font-size: 13px;
+  }
+
+  .action__detail {
+    font-size: 9px;
   }
 }

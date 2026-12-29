@@ -14,6 +14,8 @@ const CPU_LOOK: FighterLook = { body: '#4a3230', limb: '#6b4540', skin: '#d79a6e
 
 const CENTIMETERS_PER_METER: number = 100;
 const FOLLOW_SPEED: number = 16;
+/** 体力や番の表示と、キャラの頭が重ならないように空ける高さ */
+const MAX_HEADROOM: number = 84;
 /** 大攻撃の命中だけ、画面を横切る一太刀と強い揺れで重さを出す */
 const HEAVY_DAMAGE: number = 20;
 const SHAKE_DURATION_MS: number = 260;
@@ -97,7 +99,8 @@ export class StageView {
     this.#cameraX += ((playerX + cpuX) / 2 - this.#cameraX) * rate;
     const { width, height }: CanvasSurface = this.#surface;
     const floorY: number = height * 0.84;
-    return { centerX: this.#cameraX, scale: Math.min(width / this.#span, (floorY - 84) / 1.75), floorY };
+    const headroom: number = Math.min(MAX_HEADROOM, height * 0.22);
+    return { centerX: this.#cameraX, scale: Math.min(width / this.#span, (floorY - headroom) / 1.75), floorY };
   }
 
   #shake(context: CanvasRenderingContext2D, now: number): void {
@@ -222,18 +225,19 @@ export class StageView {
 
   /** 正体が見えるまでの残り時間を、輪の減り方で示す */
   #drawQuestionMark(context: CanvasRenderingContext2D, x: number, camera: Camera, elapsed: number): void {
-    const y: number = camera.floorY - camera.scale * 1.62 - 14;
+    const radius: number = Math.min(20, Math.max(12, camera.scale * 0.2));
+    const y: number = camera.floorY - camera.scale * 1.62 - radius * 0.7;
     context.fillStyle = '#12141c';
     context.beginPath();
-    context.arc(x, y, 20, 0, Math.PI * 2);
+    context.arc(x, y, radius, 0, Math.PI * 2);
     context.fill();
     context.strokeStyle = ACCENT_COLOR;
     context.lineWidth = 3;
     context.beginPath();
-    context.arc(x, y, 20, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, elapsed / REACTION_FRAMES));
+    context.arc(x, y, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, elapsed / REACTION_FRAMES));
     context.stroke();
     context.fillStyle = '#ffffff';
-    context.font = `700 22px ${FONT_FAMILY}`;
+    context.font = `700 ${radius * 1.1}px ${FONT_FAMILY}`;
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     context.fillText('？', x, y + 1);
@@ -251,10 +255,11 @@ export class StageView {
       }
       context.globalAlpha = Math.max(0, 1 - age / 3);
       context.fillStyle = spark.color;
-      context.font = `800 ${isHeavy ? 48 : 28}px ${FONT_FAMILY}`;
+      const isCramped: boolean = camera.scale < 100;
+      context.font = `800 ${(isHeavy ? 48 : 28) * (isCramped ? 0.6 : 1)}px ${FONT_FAMILY}`;
       context.textAlign = 'center';
       context.textBaseline = 'middle';
-      context.fillText(`-${spark.damage}`, x, y - 92 - age * 14);
+      context.fillText(`-${spark.damage}`, x, y - (isCramped ? 40 : 92) - age * 14);
       context.globalAlpha = 1;
     }
   }

@@ -4,12 +4,17 @@ import { CanvasSurface } from './canvas-surface.ts';
 import { ACCENT_COLOR, BAND_COLORS, BAND_LABELS, CPU_COLOR, FONT_FAMILY, PLAYER_COLOR } from './theme.ts';
 import type { BandKind } from './theme.ts';
 
-const VISIBLE_FRAMES: number = 130;
+const MAX_VISIBLE_FRAMES: number = 130;
+const MIN_VISIBLE_FRAMES: number = 90;
+/** 10Fの帯に、行動の名前がぎりぎり入る幅 */
+const MIN_FRAME_WIDTH: number = 3.6;
 const NOW_RATIO: number = 0.45;
-const LANE_LABEL_WIDTH: number = 64;
+const LANE_LABEL_WIDTH: number = 50;
 const HEADER_HEIGHT: number = 20;
 const LANE_GAP: number = 6;
 const GRID_FRAMES: number = 10;
+/** これより低い段では、行動の名前と区間の名前を2行に分けて書けない */
+const TWO_LINE_HEIGHT: number = 32;
 
 interface Lane {
   readonly y: number;
@@ -63,7 +68,8 @@ export class TimelineView {
 
   #toX(frame: number, time: number): number {
     const laneWidth: number = this.#surface.width - LANE_LABEL_WIDTH;
-    return LANE_LABEL_WIDTH + laneWidth * NOW_RATIO + ((frame - time) * laneWidth) / VISIBLE_FRAMES;
+    const visibleFrames: number = Math.min(MAX_VISIBLE_FRAMES, Math.max(MIN_VISIBLE_FRAMES, laneWidth / MIN_FRAME_WIDTH));
+    return LANE_LABEL_WIDTH + laneWidth * NOW_RATIO + ((frame - time) * laneWidth) / visibleFrames;
   }
 
   #drawLaneLabel(lane: Lane, text: string, color: string): void {
@@ -80,8 +86,8 @@ export class TimelineView {
     context.fillStyle = '#1c1f2e';
     context.fillRect(LANE_LABEL_WIDTH, lane.y, this.#surface.width, lane.height);
     context.fillStyle = '#2d3147';
-    const first: number = Math.max(0, Math.ceil((time - VISIBLE_FRAMES) / GRID_FRAMES) * GRID_FRAMES);
-    for (let frame: number = first; frame <= time + VISIBLE_FRAMES; frame += GRID_FRAMES) {
+    const first: number = Math.max(0, Math.ceil((time - MAX_VISIBLE_FRAMES) / GRID_FRAMES) * GRID_FRAMES);
+    for (let frame: number = first; frame <= time + MAX_VISIBLE_FRAMES; frame += GRID_FRAMES) {
       context.fillRect(this.#toX(frame, time), lane.y, 1, lane.height);
     }
   }
@@ -89,13 +95,20 @@ export class TimelineView {
   #drawSegments(lane: Lane, segments: readonly TimelineSegment[], time: number): void {
     for (const segment of segments) {
       const end: number = segment.kind === 'hidden' ? time : segment.endFrame;
-      if (end < time - VISIBLE_FRAMES) {
+      if (end < time - MAX_VISIBLE_FRAMES) {
         continue;
       }
-      for (const band of bandsOf(segment, end)) {
+      const bands: readonly Band[] = bandsOf(segment, end);
+      for (const band of bands) {
         this.#drawBand(lane, band, time);
       }
-      this.#drawTitle(lane, segment, end, time);
+      if (lane.height >= TWO_LINE_HEIGHT) {
+        this.#drawTitle(lane, segment, end, time);
+        this.#drawBandLabels(lane, bands, time);
+        continue;
+      }
+      const isTitled: boolean = this.#drawTitle(lane, segment, bands[0]?.end ?? end, time);
+      this.#drawBandLabels(lane, isTitled ? bands.slice(1) : bands, time);
     }
   }
 
@@ -105,9 +118,18 @@ export class TimelineView {
     const width: number = this.#toX(band.end, time) - x;
     context.fillStyle = BAND_COLORS[band.kind];
     context.fillRect(x, lane.y, Math.max(0, width - 1), lane.height);
-    if (band.kind === 'hidden') {
-      return;
+  }
+
+  #drawBandLabels(lane: Lane, bands: readonly Band[], time: number): void {
+    for (const band of bands.filter(({ kind }: Band): boolean => kind !== 'hidden')) {
+      this.#drawBandLabel(lane, band, time);
     }
+  }
+
+  #drawBandLabel(lane: Lane, band: Band, time: number): void {
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    const x: number = this.#toX(band.start, time);
+    const width: number = this.#toX(band.end, time) - x;
     context.fillStyle = '#ffffff';
     context.font = `600 12px ${FONT_FAMILY}`;
     context.textAlign = 'center';
@@ -120,7 +142,8 @@ export class TimelineView {
     }
   }
 
-  #drawTitle(lane: Lane, segment: TimelineSegment, end: number, time: number): void {
+  /** 行動の名前を書く。endまでの幅に収まらなければ、何も書かずにfalseを返す */
+  #drawTitle(lane: Lane, segment: TimelineSegment, end: number, time: number): boolean {
     const context: CanvasRenderingContext2D = this.#surface.context;
     const x: number = Math.max(LANE_LABEL_WIDTH, this.#toX(segment.startFrame, time));
     const width: number = this.#toX(end, time) - x;
@@ -128,11 +151,12 @@ export class TimelineView {
     context.font = `700 12px ${FONT_FAMILY}`;
     context.textAlign = 'left';
     context.textBaseline = 'alphabetic';
-    if (context.measureText(title).width + 6 > width) {
-      return;
+    if (title === '' || context.measureText(title).width + 6 > width) {
+      return false;
     }
     context.fillStyle = '#ffffff';
-    context.fillText(title, x + 4, lane.y + 15);
+    context.fillText(title, x + 4, lane.y + Math.min(15, lane.height - 7));
+    return true;
   }
 
   #drawPreview(lane: Lane, { observation, time, preview }: TimelineFrame): void {

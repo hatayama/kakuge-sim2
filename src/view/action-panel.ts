@@ -100,7 +100,7 @@ export class ActionPanel {
 
 function describe(spec: ActionSpec): string {
   if (spec.attack !== null) {
-    return `発生${spec.attack.active.first}F・全体${spec.total}F\n届く長さ${(spec.attack.reach / 100).toFixed(1)}m`;
+    return `発生${spec.attack.active.first}F・${(spec.attack.reach / 100).toFixed(1)}m\n全体${spec.total}F`;
   }
   if (spec.invincible !== null) {
     return `無敵${spec.invincible.first}〜${spec.invincible.last}F\n全体${spec.total}F`;
