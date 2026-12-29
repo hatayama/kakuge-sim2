@@ -2,6 +2,12 @@
 
 硬直が解けた側から行動を1つ選ぶ、コマンド入力式の剣の対戦ゲーム。CPUと戦える。
 
+スマホやPCのブラウザですぐ遊べる： <https://hatayama.github.io/kakuge-sim2/>
+
+`main` へpushすると、テストが通ったものだけが自動で公開される。
+
+手元で動かすとき：
+
 ```sh
 npm install
 npm start      # ブラウザで開く
