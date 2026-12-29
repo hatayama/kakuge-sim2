@@ -61,10 +61,10 @@ describe('技の相性', () => {
     ['大攻撃はその場回避の隙に当たる', 90, ['large'], ['spotDodge'], { attacker: 'p1', move: 'large', frame: 18 }],
     ['その場回避で小攻撃をかわすと小攻撃で反撃できる', 90, ['spotDodge', 'small'], ['small'], { attacker: 'p1', move: 'small', frame: 27 }],
     ['前転で大攻撃をすり抜けると小攻撃で反撃できる', 90, ['rollForward', 'small'], ['large'], { attacker: 'p1', move: 'small', frame: 43 }],
-    ['背後に回られると、小攻撃の連打では前転の隙に間に合わない', 90, ['small', 'small'], ['rollForward', 'wait'], { attacker: 'p1', move: 'small', frame: 40 }],
+    ['背後に回られると、小攻撃の連打では前転の隙に間に合わない', 90, ['small', 'small'], ['rollForward', 'wait'], { attacker: 'p1', move: 'small', frame: 43 }],
     ['10F待ってからの小攻撃はその場回避の隙に当たる', 90, ['wait', 'small'], ['spotDodge'], { attacker: 'p1', move: 'small', frame: 15 }],
     ['10F待ってからの小攻撃は大攻撃を潰す', 90, ['wait', 'small'], ['large'], { attacker: 'p1', move: 'small', frame: 15 }],
-    ['20F待って前転を見れば、振り向いてからの小攻撃が間に合う', 90, ['wait', 'wait', 'small'], ['rollForward'], { attacker: 'p1', move: 'small', frame: 30 }],
+    ['20F待って前転を見れば、振り向いてからの小攻撃が間に合う', 90, ['wait', 'wait', 'small'], ['rollForward'], { attacker: 'p1', move: 'small', frame: 33 }],
     ['待っている相手には小攻撃が当たる', 90, ['small'], ['wait'], { attacker: 'p1', move: 'small', frame: 5 }],
   ])('%s', (_name: string, distance: number, p1: Plan, p2: Plan, expected: LandedHit) => {
     expect(firstHit(distance, p1, p2)).toEqual(expected);
@@ -148,6 +148,13 @@ describe('振り向き', () => {
     expect(battle.awaiting()).toContain('p2');
   });
 
+  /** 小攻撃をかわして回り込んだのに先に動かれると、回り込む意味がなくなるため、五分になることを確かめる */
+  it('小攻撃を前転でかわすと、お互い同時に動けるようになる', () => {
+    const battle: Battle = battleAt(90);
+    playUntil(battle, ['rollForward'], ['small'], 38);
+    expect(battle.awaiting()).toEqual(['p1', 'p2']);
+  });
+
   /** 回り込んだ側まで振り向くと、有利が帳消しになるため、転がり終わりに向き直ることを確かめる */
   it('前転した側は、振り向かずに次の行動を選べる', () => {
     const battle: Battle = battleAt(90);
@@ -174,9 +181,9 @@ describe('振り向き', () => {
     expect(struck.step()).toMatchObject([{ type: 'hit', attacker: 'p1', move: 'small', isTurning: true, interrupted: null }]);
   });
 
-  /** 前転が万能にならないように、待って見ている相手には、どの拍子で転がっても狩られることを確かめる */
+  /** 前転が万能にならないように、近くで待って見ている相手には、どの拍子で転がっても狩られることを確かめる */
   it.each<[number, number]>(
-    [90, 210, 320].flatMap((distance: number): [number, number][] =>
+    [90, 130, 170].flatMap((distance: number): [number, number][] =>
       [0, 1, 2, 3, 4].map((dodges: number): [number, number] => [distance, dodges]),
     ),
   )('%dcmから、その場回避を%d回はさんだ前転も、待って見ていた相手に狩られる', (distance: number, dodges: number) => {
@@ -447,15 +454,6 @@ describe('先に当てられる危険', () => {
     const battle: Battle = battleAt(90);
     playUntil(battle, ['rollForward'], ['large'], 38);
     expect(battle.observe('p1').riskyAttacks).toEqual([]);
-  });
-
-  /** 隠れている行動のあとに振り向くと、相手の動き出しがずれて、普段は安全な小攻撃まで潰されうることを確かめる */
-  it('隠れている間に背後へ回り込んだ相手には、小攻撃も危ない', () => {
-    const waits: Plan = ['wait', 'wait', 'wait', 'small'];
-    const battle: Battle = battleAt(380);
-    playUntil(battle, ['rollForward'], waits, 38);
-    expect(battle.observe('p1').riskyAttacks).toContain('small');
-    expect(firstHit(380, ['rollForward', 'small'], waits)).toEqual({ attacker: 'p2', move: 'small', frame: 40 });
   });
 
   /** 「危ない」と出ていない攻撃が潰されると、表示を信じた人が損をするので、無作為な試合で一度も起きないことを確かめる */

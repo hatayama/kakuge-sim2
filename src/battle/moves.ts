@@ -48,8 +48,11 @@ export const REACTION_FRAMES: number = 20;
  */
 export const HIT_ADVANTAGE: number = 2;
 
-/** 背後に回られた側が、次の行動を選ぶ前に向き直る時間 */
-export const TURN_FRAMES: number = 5;
+/**
+ * 背後に回られた側が、次の行動を選ぶ前に向き直る時間。
+ * 小攻撃を前転でかわしたとき、回り込んだ側と同時に動けるようになる長さにしてある。
+ */
+export const TURN_FRAMES: number = 8;
 
 export const KNOCKBACK_FRAMES: number = 8;
 export const WALK_DISTANCE: number = 40;
