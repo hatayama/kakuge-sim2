@@ -4,6 +4,7 @@ import type {
   BattleEvent,
   BattleObservation,
   FighterId,
+  HiddenSegment,
   HitEvent,
   InterruptedAction,
   Outcome,
@@ -44,8 +45,18 @@ export function describeTurn(observation: BattleObservation): string {
   if (current === undefined || current.kind === 'hidden') {
     return 'あなたの番：相手の動きを読もう';
   }
-  const name: string = current.kind === 'stun' ? 'のけぞり' : labelOf(current.action);
-  return `あなたの番：相手の${name}は残り${current.endFrame - observation.frame}F`;
+  return `あなたの番：相手の${nameOf(current)}は残り${current.endFrame - observation.frame}F`;
+}
+
+function nameOf(segment: Exclude<TimelineSegment, HiddenSegment>): string {
+  switch (segment.kind) {
+    case 'action':
+      return labelOf(segment.action);
+    case 'stun':
+      return 'のけぞり';
+    case 'turn':
+      return '振り向き';
+  }
 }
 
 export function describeOutcome(outcome: Outcome, player: FighterId): string {
@@ -55,7 +66,10 @@ export function describeOutcome(outcome: Outcome, player: FighterId): string {
   return outcome.winner === player ? 'あなたの勝ち！' : 'CPUの勝ち';
 }
 
-function narrateLanding({ move, interrupted }: HitEvent): string {
+function narrateLanding({ move, interrupted, isTurning }: HitEvent): string {
+  if (isTurning) {
+    return `振り向く前に、背後から${labelOf(move)}が命中！`;
+  }
   if (interrupted === null) {
     return `${labelOf(move)}で追撃！`;
   }
@@ -63,7 +77,10 @@ function narrateLanding({ move, interrupted }: HitEvent): string {
   return isCrushed(interrupted) ? `${labelOf(move)}で${target}を潰した！` : `${target}${gapOf(interrupted)}に${labelOf(move)}が命中！`;
 }
 
-function narrateSuffering({ move, interrupted }: HitEvent): string {
+function narrateSuffering({ move, interrupted, isTurning }: HitEvent): string {
+  if (isTurning) {
+    return `振り向く前に、背後から${labelOf(move)}をもらった…`;
+  }
   if (interrupted === null) {
     return `相手の${labelOf(move)}で追撃された…`;
   }

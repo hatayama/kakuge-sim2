@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Battle } from './index.ts';
+import { Battle, TURN_FRAMES } from './index.ts';
 import type { ActionKind, BattleEvent, BattleObservation, FighterId, FramePhase, TimelineSegment } from './index.ts';
 
 interface LandedHit {
@@ -61,10 +61,10 @@ describe('技の相性', () => {
     ['大攻撃はその場回避の隙に当たる', 90, ['large'], ['spotDodge'], { attacker: 'p1', move: 'large', frame: 18 }],
     ['その場回避で小攻撃をかわすと小攻撃で反撃できる', 90, ['spotDodge', 'small'], ['small'], { attacker: 'p1', move: 'small', frame: 27 }],
     ['前転で大攻撃をすり抜けると小攻撃で反撃できる', 90, ['rollForward', 'small'], ['large'], { attacker: 'p1', move: 'small', frame: 43 }],
-    ['小攻撃は2発目が前転の隙に当たる', 90, ['small', 'small'], ['rollForward'], { attacker: 'p1', move: 'small', frame: 35 }],
+    ['背後に回られると、小攻撃の連打では前転の隙に間に合わない', 90, ['small', 'small'], ['rollForward', 'wait'], { attacker: 'p1', move: 'small', frame: 40 }],
     ['10F待ってからの小攻撃はその場回避の隙に当たる', 90, ['wait', 'small'], ['spotDodge'], { attacker: 'p1', move: 'small', frame: 15 }],
     ['10F待ってからの小攻撃は大攻撃を潰す', 90, ['wait', 'small'], ['large'], { attacker: 'p1', move: 'small', frame: 15 }],
-    ['20F待って前転を見てからの小攻撃が間に合う', 90, ['wait', 'wait', 'small'], ['rollForward'], { attacker: 'p1', move: 'small', frame: 25 }],
+    ['20F待って前転を見れば、振り向いてからの小攻撃が間に合う', 90, ['wait', 'wait', 'small'], ['rollForward'], { attacker: 'p1', move: 'small', frame: 30 }],
     ['待っている相手には小攻撃が当たる', 90, ['small'], ['wait'], { attacker: 'p1', move: 'small', frame: 5 }],
   ])('%s', (_name: string, distance: number, p1: Plan, p2: Plan, expected: LandedHit) => {
     expect(firstHit(distance, p1, p2)).toEqual(expected);
@@ -133,6 +133,68 @@ describe('間合い', () => {
     playUntil(battle, ['rollForward'], ['wait'], 38);
     expect(battle.observe('p1').self.position).toBeCloseTo(500);
     expect(battle.observe('p2').self.position).toBeCloseTo(450);
+  });
+});
+
+describe('振り向き', () => {
+  /** 背後を取られた側だけが、次の行動を選ぶ前に時間を失うことを確かめる */
+  it('前転で背後に回られると、振り向くまで次の行動を選べない', () => {
+    const battle: Battle = battleAt(90);
+    playUntil(battle, ['rollForward'], ['small'], 30 + TURN_FRAMES);
+    expect(battle.observe('p2').self.timeline).toMatchObject([
+      { kind: 'action', action: 'small', endFrame: 30 },
+      { kind: 'turn', startFrame: 30, endFrame: 30 + TURN_FRAMES },
+    ]);
+    expect(battle.awaiting()).toContain('p2');
+  });
+
+  /** 回り込んだ側まで振り向くと、有利が帳消しになるため、転がり終わりに向き直ることを確かめる */
+  it('前転した側は、振り向かずに次の行動を選べる', () => {
+    const battle: Battle = battleAt(90);
+    playUntil(battle, ['rollForward'], ['large'], 38);
+    expect(battle.awaiting()).toEqual(['p1']);
+  });
+
+  /** 背後から当てるたびに振り向きのぶんまで有利になり、続けて当て放題になるのを防ぐ */
+  it('背後から斬られると攻撃した側を向くので、のけぞりのあとに振り向かない', () => {
+    const battle: Battle = battleAt(90);
+    playUntil(battle, ['rollForward', 'large'], ['large'], 38 + 70 + 2);
+    expect(battle.awaiting()).toContain('p2');
+    expect(battle.observe('p2').self.timeline.map(({ kind }: TimelineSegment): string => kind)).toEqual(['action', 'stun']);
+  });
+
+  /** 振り向きの途中は無防備で、何をしている所を斬ったのかを画面で言い分けられることを確かめる */
+  it('振り向いている途中に斬れる', () => {
+    const battle: Battle = battleAt(90);
+    playUntil(battle, ['rollForward'], ['wait', 'small'], 42);
+    expect(battle.observe('p2').self.timeline.at(-1)).toMatchObject({ kind: 'turn', startFrame: 40 });
+
+    const struck: Battle = battleAt(90);
+    playUntil(struck, ['rollForward', 'small'], ['wait', 'small'], 42);
+    expect(struck.step()).toMatchObject([{ type: 'hit', attacker: 'p1', move: 'small', isTurning: true, interrupted: null }]);
+  });
+
+  /** 前転が万能にならないように、待って見ている相手には、どの拍子で転がっても狩られることを確かめる */
+  it.each<[number]>([[0], [1], [2], [3], [4]])('その場回避を%d回はさんだ前転も、待って見ていた相手に狩られる', (dodges: number) => {
+    const battle: Battle = battleAt(90);
+    const plan: ActionKind[] = [...Array.from({ length: dodges }, (): ActionKind => 'spotDodge'), 'rollForward'];
+    const chooseWatching = (): ActionKind => {
+      const { opponent, sureHits }: BattleObservation = battle.observe('p2');
+      const hasRolled: boolean = opponent.timeline.some((segment: TimelineSegment): boolean =>
+        segment.kind === 'action' && segment.action === 'rollForward',
+      );
+      return hasRolled && sureHits.includes('small') ? 'small' : 'wait';
+    };
+    const events: BattleEvent[] = [];
+    for (let frame: number = 1; frame <= dodges * 22 + 38 && events.length === 0; frame++) {
+      const awaiting: readonly FighterId[] = battle.awaiting();
+      battle.submit({
+        ...(awaiting.includes('p1') ? { p1: plan.shift() ?? 'wait' } : {}),
+        ...(awaiting.includes('p2') ? { p2: chooseWatching() } : {}),
+      });
+      events.push(...battle.step());
+    }
+    expect(events).toMatchObject([{ attacker: 'p2', move: 'small', interrupted: { action: 'rollForward', phase: 'recovery' } }]);
   });
 });
 
@@ -275,19 +337,22 @@ describe('相手の行動の見え方', () => {
     expect(currentSegment(battle.observe('p2'), 'opponent')).toMatchObject({ kind: 'action', action: 'small' });
   });
 
-  /** 隙の長さに応じて、間に合う攻撃だけが確定として伝わることを確かめる（大攻撃は前転の最後の1フレームに間に合う） */
-  it.each<[ActionKind, ActionKind[]]>([
-    ['rollForward', ['small', 'large']],
-    ['spotDodge', []],
-  ])('20F待って%sが見えたとき、間に合う攻撃だけが確定する', (dodge: ActionKind, expected: ActionKind[]) => {
+  /** 隙の長さに応じて、間に合う攻撃だけが確定として伝わることを確かめる */
+  it.each<[ActionKind, number, ActionKind[]]>([
+    ['rollForward', 20 + TURN_FRAMES, ['small']],
+    ['spotDodge', 20, []],
+  ])('待って%sが見えた%dF時点で、間に合う攻撃だけが確定する', (dodge: ActionKind, frame: number, expected: ActionKind[]) => {
     const battle: Battle = battleAt(90);
-    playUntil(battle, ['wait', 'wait'], [dodge], 20);
+    playUntil(battle, ['wait', 'wait'], [dodge], frame);
     expect(battle.observe('p1').sureHits).toEqual(expected);
   });
 
-  /** 確定と表示した大攻撃が、実際に当たることを確かめる */
-  it('前転が見えてから出した大攻撃は当たる', () => {
-    expect(firstHit(90, ['wait', 'wait', 'large'], ['rollForward'])).toEqual({ attacker: 'p1', move: 'large', frame: 38 });
+  /** 大攻撃の隙には大攻撃まで間に合い、確定の表示どおりに当たることを確かめる */
+  it('大攻撃を前転でかわすと、大攻撃まで確定して実際に当たる', () => {
+    const battle: Battle = battleAt(90);
+    playUntil(battle, ['rollForward'], ['large'], 38);
+    expect(battle.observe('p1').sureHits).toEqual(['small', 'large']);
+    expect(firstHit(90, ['rollForward', 'large'], ['large'])).toEqual({ attacker: 'p1', move: 'large', frame: 56 });
   });
 
   /** 攻撃は出した瞬間の向きにしか当たらないので、すれ違う前に「確定」と見せると嘘になることを確かめる */
@@ -303,6 +368,97 @@ describe('相手の行動の見え方', () => {
     const battle: Battle = battleAt(90);
     playUntil(battle, ['wait'], ['spotDodge'], 10);
     expect(battle.observe('p1').sureHits).toEqual([]);
+  });
+});
+
+describe('先に当てられる危険', () => {
+  const ALL_ACTIONS: readonly ActionKind[] = [
+    'back', 'wait', 'forward', 'small', 'large', 'spotDodge', 'rollForward', 'rollBack',
+  ];
+
+  /** 0以上1未満を返す、再現できる乱数 */
+  function seededRandom(seed: number): () => number {
+    let state: number = seed;
+    return (): number => {
+      state = (state * 48271) % 2147483647;
+      return state / 2147483647;
+    };
+  }
+
+  interface TrustedOutcome {
+    /** 「危ない」と出ていなかった攻撃を出した回数 */
+    readonly trusted: number;
+    /** そのうち、当たる前に潰されたフレーム */
+    readonly betrayedFrames: readonly number[];
+  }
+
+  /** お互いに無作為な行動を選び続け、p1の攻撃への表示が正しかったかを記録する */
+  function playTrusting(seed: number): TrustedOutcome {
+    const random: () => number = seededRandom(seed);
+    const pick = (): ActionKind => ALL_ACTIONS[Math.floor(random() * ALL_ACTIONS.length)] as ActionKind;
+    const battle: Battle = new Battle({ hp: 1000 });
+    const betrayedFrames: number[] = [];
+    let trusted: number = 0;
+    let isTrusted: boolean = false;
+    for (let frame: number = 1; frame <= 900 && battle.phase !== 'finished'; frame++) {
+      const awaiting: readonly FighterId[] = battle.awaiting();
+      const choices: Partial<Record<FighterId, ActionKind>> = Object.fromEntries(
+        awaiting.map((id: FighterId): [FighterId, ActionKind] => [id, pick()]),
+      );
+      if (choices.p1 !== undefined) {
+        const isAttack: boolean = choices.p1 === 'small' || choices.p1 === 'large';
+        isTrusted = isAttack && !battle.observe('p1').riskyAttacks.some((move: ActionKind): boolean => move === choices.p1);
+        trusted += isTrusted ? 1 : 0;
+      }
+      battle.submit(choices);
+      const isBetrayed: boolean = battle.step().some((event: BattleEvent): boolean =>
+        event.type === 'hit' && event.attacker === 'p2' && event.interrupted?.phase === 'startup',
+      );
+      if (isTrusted && isBetrayed) {
+        betrayedFrames.push(frame);
+      }
+    }
+    return { trusted, betrayedFrames };
+  }
+
+  /** 同時に選ぶ番では、相手の小攻撃が届く近さの大攻撃だけが危ないことを確かめる */
+  it.each<[number, ActionKind[]]>([
+    [90, ['large']],
+    [130, ['large']],
+    [200, []],
+  ])('同時に選ぶ番の%dcmでは、%jが危ない', (distance: number, expected: ActionKind[]) => {
+    expect(battleAt(distance).observe('p1').riskyAttacks).toEqual(expected);
+  });
+
+  /** 背後に回れても、相手の硬直が先に解けていれば安全ではないと伝わることを確かめる */
+  it('小攻撃を前転でかわして背後に回っても、大攻撃は危ない', () => {
+    const battle: Battle = battleAt(90);
+    playUntil(battle, ['rollForward'], ['small'], 38);
+    expect(battle.observe('p1').sureHits).toEqual([]);
+    expect(battle.observe('p1').riskyAttacks).toContain('large');
+  });
+
+  /** 大攻撃の隙に入れたときは、安心して振れると伝わることを確かめる */
+  it('大攻撃を前転でかわして背後に回れば、どの攻撃も危なくない', () => {
+    const battle: Battle = battleAt(90);
+    playUntil(battle, ['rollForward'], ['large'], 38);
+    expect(battle.observe('p1').riskyAttacks).toEqual([]);
+  });
+
+  /** 隠れている行動のあとに振り向くと、相手の動き出しがずれて、普段は安全な小攻撃まで潰されうることを確かめる */
+  it('隠れている間に背後へ回り込んだ相手には、小攻撃も危ない', () => {
+    const waits: Plan = ['wait', 'wait', 'wait', 'small'];
+    const battle: Battle = battleAt(380);
+    playUntil(battle, ['rollForward'], waits, 38);
+    expect(battle.observe('p1').riskyAttacks).toContain('small');
+    expect(firstHit(380, ['rollForward', 'small'], waits)).toEqual({ attacker: 'p2', move: 'small', frame: 40 });
+  });
+
+  /** 「危ない」と出ていない攻撃が潰されると、表示を信じた人が損をするので、無作為な試合で一度も起きないことを確かめる */
+  it('危ないと伝えなかった攻撃は、当たる前に潰されない', () => {
+    const outcomes: TrustedOutcome[] = Array.from({ length: 60 }, (_: unknown, index: number) => playTrusting(index + 1));
+    expect(outcomes.flatMap(({ betrayedFrames }: TrustedOutcome): readonly number[] => betrayedFrames)).toEqual([]);
+    expect(outcomes.reduce((sum: number, { trusted }: TrustedOutcome): number => sum + trusted, 0)).toBeGreaterThan(300);
   });
 });
 

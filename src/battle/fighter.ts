@@ -1,4 +1,4 @@
-import { STAGE_HALF_WIDTH, actionSpecOf, contains } from './moves.ts';
+import { STAGE_HALF_WIDTH, TURN_FRAMES, actionSpecOf, contains } from './moves.ts';
 import type { ActionKind, ActionSpec, AttackKind, AttackSpec, FrameRange } from './moves.ts';
 
 /** 1は右、-1は左 */
@@ -19,13 +19,21 @@ export interface StunSegment {
   readonly isInterrupted: boolean;
 }
 
+/** 背後に回られて、向き直っている間 */
+export interface TurnSegment {
+  readonly kind: 'turn';
+  readonly startFrame: number;
+  readonly endFrame: number;
+  readonly isInterrupted: boolean;
+}
+
 /** 立ち位置と向き。行動を隠している間、相手には始めた瞬間のものを見せる */
 export interface Stance {
   readonly position: number;
   readonly facing: Direction;
 }
 
-export type FighterSegment = ActionSegment | StunSegment;
+export type FighterSegment = ActionSegment | StunSegment | TurnSegment;
 
 /** 行動と、それを始めた瞬間の姿の組 */
 export interface FighterRecord {
@@ -90,13 +98,24 @@ export class Fighter {
     });
   }
 
-  /** 攻撃を食らい、今の行動を打ち切ってのけぞる */
+  /** 向き直り始める。向きが変わるのは終わったとき */
+  beginTurn(frame: number): void {
+    this.#motion = null;
+    this.#record({ kind: 'turn', startFrame: frame, endFrame: frame + TURN_FRAMES, isInterrupted: false });
+  }
+
+  face(facing: Direction): void {
+    this.#facing = facing;
+  }
+
+  /** 攻撃を食らい、今の行動を打ち切って、斬った相手の方を向いてのけぞる */
   sufferHit(damage: number, frame: number, stunEndFrame: number, knockback: Motion): void {
     if (this.#current !== null) {
       const interrupted: FighterSegment = { ...this.#current.segment, endFrame: frame, isInterrupted: true };
       this.#finished.push({ ...this.#current, segment: interrupted });
     }
     this.#hp = Math.max(0, this.#hp - damage);
+    this.#facing = knockback.direction === 1 ? -1 : 1;
     this.#motion = knockback;
     this.#record({ kind: 'stun', startFrame: frame, endFrame: stunEndFrame, isInterrupted: false });
   }
@@ -105,13 +124,16 @@ export class Fighter {
     this.#hasLanded = true;
   }
 
-  finishIfDone(frame: number): void {
+  /** 今の行動が終わっていれば片付けて、終わったものを返す。続いていればnull */
+  finishIfDone(frame: number): FighterSegment | null {
     if (this.#current === null || frame < this.#current.segment.endFrame) {
-      return;
+      return null;
     }
+    const { segment }: FighterRecord = this.#current;
     this.#finished.push(this.#current);
     this.#current = null;
     this.#motion = null;
+    return segment;
   }
 
   /** このフレームに動く量（右が正） */

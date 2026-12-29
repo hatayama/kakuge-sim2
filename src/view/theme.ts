@@ -1,6 +1,6 @@
 import type { FramePhase } from '../battle/index.ts';
 
-export type BandKind = FramePhase | 'stun' | 'hidden';
+export type BandKind = FramePhase | 'stun' | 'turn' | 'hidden';
 
 /** タイムラインの帯と足元の輪で同じ色を使い、キャラの状態と帯を見比べられるようにする */
 export const BAND_COLORS: Readonly<Record<BandKind, string>> = {
@@ -11,6 +11,7 @@ export const BAND_COLORS: Readonly<Record<BandKind, string>> = {
   move: '#3f9d5d',
   wait: '#5d627c',
   stun: '#a352bd',
+  turn: '#c2527f',
   hidden: '#343950',
 };
 
@@ -22,6 +23,7 @@ export const BAND_LABELS: Readonly<Record<BandKind, string>> = {
   move: '移動',
   wait: '待ち',
   stun: 'のけぞり',
+  turn: '振り向き',
   hidden: '？',
 };
 

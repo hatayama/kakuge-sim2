@@ -212,6 +212,7 @@ function titleOf(segment: TimelineSegment): string {
     case 'hidden':
       return BAND_LABELS.hidden;
     case 'stun':
+    case 'turn':
       return '';
     case 'action':
       return actionSpecOf(segment.action).label;

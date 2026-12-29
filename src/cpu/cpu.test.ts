@@ -27,11 +27,8 @@ describe('CPUの選択', () => {
   /** 見えている隙を見逃さず、間に合う中で一番痛い攻撃を選べることを確かめる */
   it('確定する攻撃があれば、それを選ぶことがある', () => {
     const battle: Battle = new Battle({ positions: { p1: -45, p2: 45 } });
-    battle.submit({ p1: 'rollForward', p2: 'wait' });
-    for (let frame: number = 1; frame <= 20; frame++) {
-      if (battle.phase === 'awaitingInput') {
-        battle.submit({ p2: 'wait' });
-      }
+    battle.submit({ p1: 'large', p2: 'rollForward' });
+    for (let frame: number = 1; frame <= 38; frame++) {
       battle.step();
     }
     expect(chooseCpuAction(battle.observe('p2'), (): number => 0)).toBe('large');

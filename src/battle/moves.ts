@@ -48,6 +48,9 @@ export const REACTION_FRAMES: number = 20;
  */
 export const HIT_ADVANTAGE: number = 2;
 
+/** 背後に回られた側が、次の行動を選ぶ前に向き直る時間 */
+export const TURN_FRAMES: number = 5;
+
 export const KNOCKBACK_FRAMES: number = 8;
 export const WALK_DISTANCE: number = 40;
 export const ROLL_FRAMES: FrameRange = { first: 3, last: 22 };
@@ -78,8 +81,18 @@ const ACTION_SPECS: Readonly<Record<ActionKind, ActionSpec>> = {
   rollBack: { label: '後転', total: 38, attack: null, invincible: ROLL_FRAMES },
 };
 
+export const ACTION_KINDS: readonly ActionKind[] = Object.keys(ACTION_SPECS) as ActionKind[];
+
 export function actionSpecOf(kind: ActionKind): ActionSpec {
   return ACTION_SPECS[kind];
+}
+
+export function attackSpecOf(move: AttackKind): AttackSpec {
+  const attack: AttackSpec | null = actionSpecOf(move).attack;
+  if (attack === null) {
+    throw new Error(`${move} has no attack data`);
+  }
+  return attack;
 }
 
 export function contains(range: FrameRange, frame: number): boolean {

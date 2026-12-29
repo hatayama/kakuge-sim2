@@ -1,5 +1,13 @@
 import { Fighter } from './fighter.ts';
-import type { ActionSegment, Direction, FighterRecord, FighterSegment, Motion, StunSegment } from './fighter.ts';
+import type {
+  ActionSegment,
+  Direction,
+  FighterRecord,
+  FighterSegment,
+  Motion,
+  StunSegment,
+  TurnSegment,
+} from './fighter.ts';
 import {
   BODY_SPACING,
   DEFAULT_HP,
@@ -11,11 +19,14 @@ import {
   ROLL_BEHIND_DISTANCE,
   ROLL_FORWARD_LIMIT,
   ROLL_FRAMES,
+  TURN_FRAMES,
   WALK_DISTANCE,
   actionSpecOf,
+  attackSpecOf,
   phaseAt,
 } from './moves.ts';
 import type { ActionKind, AttackKind, AttackSpec, FramePhase } from './moves.ts';
+import { riskyAttacksAgainst } from './risk.ts';
 
 export type FighterId = 'p1' | 'p2';
 export type BattlePhase = 'awaitingInput' | 'running' | 'finished';
@@ -26,7 +37,7 @@ export interface HiddenSegment {
   readonly startFrame: number;
 }
 
-export type TimelineSegment = ActionSegment | StunSegment | HiddenSegment;
+export type TimelineSegment = ActionSegment | StunSegment | TurnSegment | HiddenSegment;
 
 export interface FighterObservation {
   readonly position: number;
@@ -51,6 +62,8 @@ export interface BattleObservation {
   readonly distance: number;
   /** 今すぐ出せば、見えている隙に必ず当たる攻撃 */
   readonly sureHits: readonly AttackKind[];
+  /** 今すぐ出すと、当たる前に相手の攻撃をもらうかもしれない攻撃。見えている情報だけで判定する */
+  readonly riskyAttacks: readonly AttackKind[];
   readonly outcome: Outcome | null;
 }
 
@@ -65,8 +78,10 @@ export interface HitEvent {
   readonly attacker: FighterId;
   readonly move: AttackKind;
   readonly damage: number;
-  /** 当てたことで潰した相手の行動。のけぞり中に当てた場合はnull */
+  /** 当てたことで潰した相手の行動。のけぞりや振り向きの途中に当てた場合はnull */
   readonly interrupted: InterruptedAction | null;
+  /** 背後に回られた相手が、振り向いている途中に当てたか */
+  readonly isTurning: boolean;
 }
 
 export interface EvadedEvent {
@@ -158,7 +173,7 @@ export class Battle {
     const events: readonly BattleEvent[] = this.#resolveAttacks();
     this.#outcome = this.#judge();
     for (const id of FIGHTER_IDS) {
-      this.#fighters[id].finishIfDone(this.#frame);
+      this.#finish(id);
     }
     return events;
   }
@@ -173,6 +188,7 @@ export class Battle {
       opponent,
       distance: Math.abs(opponent.position - self.position),
       sureHits: this.#sureHitsOf(id),
+      riskyAttacks: this.#riskyAttacksOf(id),
       outcome: this.#outcome,
     };
   }
@@ -192,6 +208,36 @@ export class Battle {
       return fighter.facing;
     }
     return gap > 0 ? 1 : -1;
+  }
+
+  /** 行動を終えたときに相手が背後にいれば、次を選ぶ前に向き直らせる */
+  #finish(id: FighterId): void {
+    const fighter: Fighter = this.#fighters[id];
+    const finished: FighterSegment | null = fighter.finishIfDone(this.#frame);
+    if (finished === null || this.#outcome !== null) {
+      return;
+    }
+    if (this.#needsTurnAfter(id, finished)) {
+      fighter.beginTurn(this.#frame);
+      return;
+    }
+    fighter.face(this.#facingToOpponent(id));
+  }
+
+  /** 前転は転がり終わりに相手の方を向くので、回り込んだ側は振り向かなくてよい */
+  #needsTurnAfter(id: FighterId, segment: FighterSegment): boolean {
+    const isFacingAway: boolean = this.#facingToOpponent(id) !== this.#fighters[id].facing;
+    const canFaceFreely: boolean = segment.kind === 'turn' || (segment.kind === 'action' && segment.action === 'rollForward');
+    return isFacingAway && !canFaceFreely;
+  }
+
+  /** 次に行動を選べる時刻。このまま背後を取られていれば、振り向く時間も含む */
+  #nextChoiceFrameOf(id: FighterId): number {
+    const { current }: Fighter = this.#fighters[id];
+    if (current === null) {
+      return this.#frame;
+    }
+    return current.endFrame + (this.#needsTurnAfter(id, current) ? TURN_FRAMES : 0);
   }
 
   #moveFighters(): void {
@@ -278,6 +324,7 @@ export class Battle {
         target?.kind === 'action'
           ? { action: target.action, phase: phaseAt(target.action, this.#frame - target.startFrame) }
           : null,
+      isTurning: target?.kind === 'turn',
     };
   }
 
@@ -329,19 +376,28 @@ export class Battle {
   #observeAsOpponent(id: FighterId): FighterObservation {
     const open: FighterObservation = this.#observeOpenly(id);
     const records: readonly FighterRecord[] = this.#fighters[id].records;
-    const firstHiddenIndex: number = records.findIndex(({ segment }: FighterRecord): boolean => this.#isHidden(segment));
-    const firstHidden: FighterRecord | undefined = records[firstHiddenIndex];
+    const firstHidden: FighterRecord | undefined = this.#firstHiddenOf(id);
     if (firstHidden === undefined) {
       return open;
     }
     // 位置の変化や、行動が終わったことだけでも正体の見当がつくため、見えなくなる直前の姿を見せる
-    const visible: readonly FighterSegment[] = segmentsOf(records.slice(0, firstHiddenIndex));
+    const visible: readonly FighterSegment[] = segmentsOf(records.slice(0, records.indexOf(firstHidden)));
     return {
       ...open,
       ...firstHidden.startStance,
       isChoosing: false,
       timeline: [...visible, { kind: 'hidden', startFrame: firstHidden.segment.startFrame }],
     };
+  }
+
+  /**
+   * 相手から見えない、最初の行動。
+   * 見えている行動の直後の振り向きは、立ち位置から必ず分かるので隠さない。
+   */
+  #firstHiddenOf(id: FighterId): FighterRecord | undefined {
+    return this.#fighters[id].records.find(
+      ({ segment }: FighterRecord): boolean => segment.kind !== 'turn' && this.#isHidden(segment),
+    );
   }
 
   /** 攻撃が当たると、そこまでの動きはすべて明らかになる */
@@ -351,20 +407,40 @@ export class Battle {
   }
 
   #sureHitsOf(id: FighterId): readonly AttackKind[] {
-    const opponentAction: FighterSegment | null = this.#fighters[opponentOf(id)].current;
-    if (this.#fighters[id].current !== null || opponentAction === null || this.#isHidden(opponentAction)) {
+    const opponentId: FighterId = opponentOf(id);
+    const isOpponentBusy: boolean = this.#fighters[opponentId].current !== null;
+    if (this.#fighters[id].current !== null || !isOpponentBusy || this.#firstHiddenOf(opponentId) !== undefined) {
       return [];
     }
     const attacks: readonly AttackKind[] = ['small', 'large'];
     return attacks.filter((move: AttackKind): boolean => this.#willLand(id, move));
   }
 
+  #riskyAttacksOf(id: FighterId): readonly AttackKind[] {
+    const self: Fighter = this.#fighters[id];
+    if (this.#outcome !== null || self.current !== null) {
+      return [];
+    }
+    const { frame, position }: { frame: number; position: number } = this.#nextOpeningOf(opponentOf(id));
+    return riskyAttacksAgainst({ frame, distance: Math.abs(position - self.position) }, this.#frame);
+  }
+
+  /** 相手が次に行動を選べる、最も早い時刻と位置。隠れている行動の中身は使わない */
+  #nextOpeningOf(id: FighterId): { readonly frame: number; readonly position: number } {
+    const fighter: Fighter = this.#fighters[id];
+    const firstHidden: FighterRecord | undefined = this.#firstHiddenOf(id);
+    if (firstHidden !== undefined) {
+      return { frame: firstHidden.segment.startFrame, position: firstHidden.startStance.position };
+    }
+    const frame: number = this.#nextChoiceFrameOf(id);
+    return { frame, position: fighter.projectedPosition(this.#frame, frame) };
+  }
+
   #willLand(id: FighterId, move: AttackKind): boolean {
     const opponent: Fighter = this.#fighters[opponentOf(id)];
     const facing: Direction = this.#facingToOpponent(id);
     const spec: AttackSpec = attackSpecOf(move);
-    const endFrame: number = opponent.current?.endFrame ?? this.#frame;
-    const lastFrame: number = Math.min(this.#frame + spec.active.last, endFrame);
+    const lastFrame: number = Math.min(this.#frame + spec.active.last, this.#nextChoiceFrameOf(opponentOf(id)));
     for (let frame: number = this.#frame + spec.active.first; frame <= lastFrame; frame++) {
       const gap: number = (opponent.projectedPosition(this.#frame, frame) - this.#fighters[id].position) * facing;
       // 振り始めた向きは変えられないので、前転で背後へ抜けられたら当たらない
@@ -378,14 +454,6 @@ export class Battle {
 
 function segmentsOf(records: readonly FighterRecord[]): readonly FighterSegment[] {
   return records.map(({ segment }: FighterRecord): FighterSegment => segment);
-}
-
-function attackSpecOf(move: AttackKind): AttackSpec {
-  const attack: AttackSpec | null = actionSpecOf(move).attack;
-  if (attack === null) {
-    throw new Error(`${move} has no attack data`);
-  }
-  return attack;
 }
 
 function motionOf(action: ActionKind, facing: Direction, distanceToOpponent: number): Motion | null {
