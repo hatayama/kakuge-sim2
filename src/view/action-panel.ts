@@ -45,8 +45,11 @@ export class ActionPanel {
     for (const { kind, element, badge } of this.#buttons) {
       element.setAttribute('aria-disabled', String(!isEnabled));
       const isSure: boolean = isEnabled && observation.sureHits.includes(kind as AttackKind);
+      const isRisky: boolean = isEnabled && observation.riskyAttacks.includes(kind as AttackKind);
+      const isShort: boolean = isEnabled && isOutOfReach(kind, observation.distance);
       element.classList.toggle('action--sure', isSure);
-      badge.textContent = isSure ? '確定！' : isEnabled && isOutOfReach(kind, observation.distance) ? '届かない' : '';
+      element.classList.toggle('action--risky', isRisky && !isShort);
+      badge.textContent = isSure ? '確定！' : isShort ? '届かない' : isRisky ? '潰されるかも' : '';
     }
   }
 

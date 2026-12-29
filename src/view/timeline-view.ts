@@ -1,6 +1,7 @@
 import { actionSpecOf, phasesOf } from '../battle/index.ts';
 import type { ActionKind, BattleObservation, PhaseSpan, TimelineSegment } from '../battle/index.ts';
 import { CanvasSurface } from './canvas-surface.ts';
+import type { ClashFocus, ComparedSegment } from './hit-explanation.ts';
 import { ACCENT_COLOR, BAND_COLORS, BAND_LABELS, CPU_COLOR, FONT_FAMILY, PLAYER_COLOR } from './theme.ts';
 import type { BandKind } from './theme.ts';
 
@@ -16,6 +17,8 @@ const GRID_FRAMES: number = 10;
 const TITLE_MARGIN: number = 2;
 /** これより低い段では、行動の名前と区間の名前を2行に分けて書けない */
 const TWO_LINE_HEIGHT: number = 32;
+/** 見比べる行動だけを目立たせるために、ほかの行動を薄くする度合い */
+const UNFOCUSED_ALPHA: number = 0.3;
 
 interface Lane {
   readonly y: number;
@@ -33,6 +36,8 @@ export interface TimelineFrame {
   /** 描画用の時刻（フレーム）。小数を含む */
   readonly time: number;
   readonly preview: ActionKind | null;
+  /** 斬られた理由として見比べる2つの行動 */
+  readonly focus: ClashFocus | null;
 }
 
 /** お互いの行動を上下に並べ、隙の長さと、これから出す技の当たる時刻を見比べられるようにする */
@@ -57,9 +62,10 @@ export class TimelineView {
     context.clip();
     this.#drawGrid(playerLane, frame.time);
     this.#drawGrid(cpuLane, frame.time);
-    this.#drawSegments(playerLane, frame.observation.self.timeline, frame.time);
-    this.#drawSegments(cpuLane, frame.observation.opponent.timeline, frame.time);
+    this.#drawLane(playerLane, frame.observation.self.timeline, frame.focus, frame.focus?.self ?? null, frame.time);
+    this.#drawLane(cpuLane, frame.observation.opponent.timeline, frame.focus, frame.focus?.opponent ?? null, frame.time);
     this.#drawPreview(playerLane, frame);
+    this.#drawMissedImpact(frame);
     this.#drawNow(frame.time);
     context.restore();
 
@@ -91,6 +97,39 @@ export class TimelineView {
     for (let frame: number = first; frame <= time + MAX_VISIBLE_FRAMES; frame += GRID_FRAMES) {
       context.fillRect(this.#toX(frame, time), lane.y, 1, lane.height);
     }
+  }
+
+  #drawLane(
+    lane: Lane,
+    timeline: readonly TimelineSegment[],
+    focus: ClashFocus | null,
+    compared: ComparedSegment | null,
+    time: number,
+  ): void {
+    if (focus === null) {
+      this.#drawSegments(lane, timeline, time);
+      return;
+    }
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    const others: readonly TimelineSegment[] = timeline.filter(
+      ({ startFrame }: TimelineSegment): boolean => compared === null || startFrame < compared.startFrame,
+    );
+    context.globalAlpha = UNFOCUSED_ALPHA;
+    this.#drawSegments(lane, others, time);
+    context.globalAlpha = 1;
+    if (compared !== null) {
+      this.#drawSegments(lane, [compared], time);
+      this.#drawOutline(lane, compared, time);
+    }
+  }
+
+  #drawOutline(lane: Lane, segment: ComparedSegment, time: number): void {
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    const x: number = this.#toX(segment.startFrame, time);
+    const width: number = this.#toX(segment.endFrame, time) - x;
+    context.strokeStyle = ACCENT_COLOR;
+    context.lineWidth = 3;
+    context.strokeRect(x + 0.5, lane.y + 1.5, width - 2, lane.height - 3);
   }
 
   #drawSegments(lane: Lane, segments: readonly TimelineSegment[], time: number): void {
@@ -175,24 +214,36 @@ export class TimelineView {
     };
     this.#drawSegments(lane, [segment], time);
     context.globalAlpha = 1;
-    this.#drawImpactLine(preview, observation.frame, time);
+    const startup: number | undefined = actionSpecOf(preview).attack?.active.first;
+    if (startup !== undefined) {
+      this.#drawImpactLine(observation.frame + startup, `${startup}F後に当たる`, time);
+    }
   }
 
-  /** 攻撃の当たる時刻を両方の段に引き、相手の隙に間に合うかを目で確かめられるようにする */
-  #drawImpactLine(preview: ActionKind, start: number, time: number): void {
-    const startup: number | undefined = actionSpecOf(preview).attack?.active.first;
-    if (startup === undefined) {
+  /** 潰された攻撃が、あとどれだけで当たっていたかを示す */
+  #drawMissedImpact({ focus, time }: TimelineFrame): void {
+    const mine: ComparedSegment | null = focus?.self ?? null;
+    if (mine?.kind !== 'action') {
       return;
     }
+    const startup: number | undefined = actionSpecOf(mine.action).attack?.active.first;
+    const impact: number = mine.startFrame + (startup ?? 0);
+    if (impact > time) {
+      this.#drawImpactLine(impact, `あと${impact - time}Fで命中`, time);
+    }
+  }
+
+  /** 攻撃の当たる時刻を両方の段に引き、相手の行動と見比べられるようにする */
+  #drawImpactLine(impact: number, label: string, time: number): void {
     const context: CanvasRenderingContext2D = this.#surface.context;
-    const x: number = this.#toX(start + startup, time);
+    const x: number = this.#toX(impact, time);
     context.fillStyle = BAND_COLORS.active;
     context.fillRect(x - 1, HEADER_HEIGHT - 4, 2, this.#surface.height);
     context.fillStyle = '#ff8f92';
     context.font = `700 12px ${FONT_FAMILY}`;
     context.textAlign = 'left';
     context.textBaseline = 'alphabetic';
-    context.fillText(`${startup}F後に当たる`, x + 4, HEADER_HEIGHT - 6);
+    context.fillText(label, x + 4, HEADER_HEIGHT - 6);
   }
 
   #drawNow(time: number): void {

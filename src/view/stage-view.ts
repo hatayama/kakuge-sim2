@@ -6,7 +6,7 @@ import type { FighterLook } from './fighter-painter.ts';
 import { Puppet } from './puppet.ts';
 import { DOWN, STANCE, VICTORY, poseOfAction, poseOfStun } from './poses.ts';
 import type { Pose } from './poses.ts';
-import { ACCENT_COLOR, BAND_COLORS, CPU_COLOR, FONT_FAMILY, PLAYER_COLOR } from './theme.ts';
+import { ACCENT_COLOR, BAND_COLORS, BAND_LABELS, CPU_COLOR, FONT_FAMILY, PLAYER_COLOR } from './theme.ts';
 import type { BandKind } from './theme.ts';
 
 const PLAYER_LOOK: FighterLook = { body: '#e8edf7', limb: '#cfd8ea', skin: '#f0c39c', accent: PLAYER_COLOR, steel: '#eef3fb' };
@@ -22,12 +22,26 @@ const SHAKE_DURATION_MS: number = 260;
 const TRAIL_FRAMES: number = 3;
 const TRAIL_SAMPLES: number = 10;
 const SPARK_DURATION_MS: number = 320;
+const TAG_HEIGHT: number = 18;
+const TAG_GAP: number = 4;
+/** 上の体力や番の表示が占める高さ。低い画面では1段に詰めて表示している */
+const HUD_BOTTOM: number = 74;
+const COMPACT_HUD_BOTTOM: number = 40;
+const COMPACT_STAGE_HEIGHT: number = 300;
 
 interface Spark {
   readonly x: number;
   readonly color: string;
   readonly damage: number;
   readonly bornAt: number;
+}
+
+/** 硬直が解けるまでの残りを、頭上に出す札 */
+interface RemainingTag {
+  readonly x: number;
+  readonly width: number;
+  readonly text: string;
+  readonly color: string;
 }
 
 interface Camera {
@@ -89,6 +103,7 @@ export class StageView {
     this.#drawReach(context, camera, frame);
     this.#drawFighter(context, camera, observation.opponent, this.#cpu, CPU_LOOK, frame);
     this.#drawFighter(context, camera, observation.self, this.#player, PLAYER_LOOK, frame);
+    this.#drawRemainingTags(context, camera, frame);
     this.#drawSparks(context, camera, frame.now);
     context.restore();
   }
@@ -223,6 +238,51 @@ export class StageView {
     context.fill();
   }
 
+  /** どちらが先に動けるかを、キャラを見たまま比べられるようにする */
+  #drawRemainingTags(context: CanvasRenderingContext2D, camera: Camera, { observation, time }: StageFrame): void {
+    if (observation.outcome !== null) {
+      return;
+    }
+    context.font = `700 12px ${FONT_FAMILY}`;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    const tags: readonly RemainingTag[] = [
+      this.#remainingTagOf(context, camera, observation.opponent, this.#cpu, time),
+      this.#remainingTagOf(context, camera, observation.self, this.#player, time),
+    ].filter((tag: RemainingTag | null): tag is RemainingTag => tag !== null);
+    const hudBottom: number = this.#surface.height < COMPACT_STAGE_HEIGHT ? COMPACT_HUD_BOTTOM : HUD_BOTTOM;
+    const y: number = Math.max(hudBottom + TAG_HEIGHT / 2, camera.floorY - camera.scale * 1.62 - TAG_HEIGHT / 2);
+    for (const { x, width, text, color } of spreadApart(tags, this.#surface.width)) {
+      context.fillStyle = color;
+      context.beginPath();
+      context.roundRect(x - width / 2, y - TAG_HEIGHT / 2, width, TAG_HEIGHT, 5);
+      context.fill();
+      context.fillStyle = '#ffffff';
+      context.fillText(text, x, y + 1);
+    }
+  }
+
+  #remainingTagOf(
+    context: CanvasRenderingContext2D,
+    camera: Camera,
+    fighter: FighterObservation,
+    puppet: Puppet,
+    time: number,
+  ): RemainingTag | null {
+    const segment: TimelineSegment | undefined = fighter.isChoosing ? undefined : fighter.timeline.at(-1);
+    if (segment === undefined || segment.kind === 'hidden') {
+      return null;
+    }
+    const band: BandKind | null = bandAt(segment, time - segment.startFrame);
+    if (band !== 'recovery' && band !== 'stun' && band !== 'turn') {
+      return null;
+    }
+    const text: string = `${BAND_LABELS[band]} あと${Math.ceil(segment.endFrame - time)}F`;
+    return {
+      x: this.#toScreenX(camera, puppet.x), width: context.measureText(text).width + 12, text, color: BAND_COLORS[band],
+    };
+  }
+
   /** 正体が見えるまでの残り時間を、輪の減り方で示す */
   #drawQuestionMark(context: CanvasRenderingContext2D, x: number, camera: Camera, elapsed: number): void {
     const radius: number = Math.min(20, Math.max(12, camera.scale * 0.2));
@@ -280,6 +340,18 @@ export class StageView {
     context.fill();
     context.restore();
   }
+}
+
+/** 密着していても両方の札が読めるように、重なるぶんだけ左右へ離す */
+function spreadApart(tags: readonly RemainingTag[], stageWidth: number): readonly RemainingTag[] {
+  const [left, right]: readonly RemainingTag[] = tags.toSorted((a: RemainingTag, b: RemainingTag): number => a.x - b.x);
+  if (left === undefined || right === undefined) {
+    return tags;
+  }
+  const overlap: number = Math.max(0, (left.width + right.width) / 2 + TAG_GAP - (right.x - left.x));
+  const leftX: number = Math.max(left.width / 2 + TAG_GAP, left.x - overlap / 2);
+  const rightX: number = Math.min(stageWidth - right.width / 2 - TAG_GAP, right.x + overlap / 2);
+  return [{ ...left, x: leftX }, { ...right, x: rightX }];
 }
 
 /** 次の行動は必ず相手を向いて始まるので、選んでいる間も相手の方を向かせておく */

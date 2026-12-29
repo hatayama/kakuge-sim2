@@ -169,6 +169,52 @@ button {
   opacity: 1;
 }
 
+/* 斬られた理由。再開するまで、ほかの表示より手前に出す */
+.lesson {
+  position: absolute;
+  inset: auto 0 10px;
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: baseline;
+  gap: 2px 18px;
+  margin: 0 auto;
+  width: max-content;
+  max-width: 94%;
+  padding: 8px 18px 10px;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  background: rgb(18 20 28 / 95%);
+  z-index: 1;
+}
+
+.lesson[hidden] {
+  display: none;
+}
+
+.lesson__title {
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.lesson__hint {
+  justify-self: end;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  visibility: hidden;
+}
+
+.lesson__hint--ready {
+  visibility: visible;
+}
+
+.lesson__reason {
+  grid-column: 1 / -1;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
 .tools {
   position: absolute;
   right: 16px;
@@ -337,6 +383,10 @@ button {
   color: #ff9ea1;
 }
 
+.action--risky .action__badge {
+  color: var(--accent);
+}
+
 .help {
   max-width: 560px;
   padding: 24px;
@@ -406,6 +456,24 @@ button {
     max-width: 96%;
     padding: 4px 10px;
     font-size: 14px;
+  }
+
+  .lesson {
+    inset: auto 0 4px;
+    padding: 4px 12px 6px;
+  }
+
+  .lesson__title {
+    font-size: 14px;
+  }
+
+  .lesson__hint {
+    font-size: 11px;
+  }
+
+  .lesson__reason {
+    font-size: 13px;
+    line-height: 1.4;
   }
 
   /* 上に置くとキャラの頭に被るので、地面の部分に収める */
@@ -618,7 +686,13 @@ button {
   }
 
   .actions--technique {
-    grid-template-columns: repeat(6, 30px);
+    grid-template-columns: repeat(6, 33px);
+  }
+
+  /* 「潰されるかも」は長く、技の名前の横に入りきらないので、文字の短い一番下の行に並べる */
+  .action--risky .action__badge {
+    top: auto;
+    bottom: 4px;
   }
 
   .action__detail {

@@ -4,6 +4,7 @@ import { createElement } from './dom.ts';
 import { describeTurn } from './narration.ts';
 
 const MESSAGE_DURATION_MS: number = 1800;
+const IS_TOUCH: boolean = window.matchMedia('(hover: none)').matches;
 
 /** 体力・間合い・番の表示と、起きたことの一言 */
 export class Hud {
@@ -12,12 +13,19 @@ export class Hud {
   readonly #turn: HTMLElement = createElement('p', 'hud__turn');
   readonly #distance: HTMLElement = createElement('p', 'hud__distance');
   readonly #message: HTMLElement = createElement('p', 'hud__message');
+  readonly #lesson: HTMLElement = createElement('div', 'lesson');
+  readonly #lessonTitle: HTMLElement = createElement('p', 'lesson__title');
+  readonly #lessonReason: HTMLElement = createElement('p', 'lesson__reason');
+  readonly #lessonHint: HTMLElement = createElement('p', 'lesson__hint', IS_TOUCH ? 'タップで続ける' : 'クリックかEnterで続ける');
   #messageExpiresAt: number = 0;
 
   constructor(root: HTMLElement) {
     this.#playerHp = createHpBar('あなたの体力');
     this.#cpuHp = createHpBar('CPUの体力');
     this.#message.setAttribute('role', 'status');
+    this.#lesson.setAttribute('role', 'status');
+    this.#lesson.hidden = true;
+    this.#lesson.append(this.#lessonTitle, this.#lessonHint, this.#lessonReason);
 
     const player: HTMLElement = createElement('div', 'hud__fighter hud__fighter--player');
     const center: HTMLElement = createElement('div', 'hud__center');
@@ -28,7 +36,7 @@ export class Hud {
 
     const bar: HTMLElement = createElement('div', 'hud');
     bar.append(player, center, cpu);
-    root.append(bar, this.#message);
+    root.append(bar, this.#message, this.#lesson);
   }
 
   say(message: string, now: number): void {
@@ -38,6 +46,23 @@ export class Hud {
 
   clearMessage(): void {
     this.#messageExpiresAt = 0;
+  }
+
+  /** 斬られた理由を、hideLesson()を呼ぶまで出し続ける */
+  showLesson(title: string, reason: string): void {
+    this.clearMessage();
+    this.#lessonTitle.textContent = title;
+    this.#lessonReason.textContent = reason;
+    this.#lesson.hidden = false;
+  }
+
+  hideLesson(): void {
+    this.#lesson.hidden = true;
+  }
+
+  /** 続け方の案内を出す。まだ受け付けない間に見せると、押しても反応しないように感じるため分けている */
+  setLessonDismissible(isDismissible: boolean): void {
+    this.#lessonHint.classList.toggle('lesson__hint--ready', isDismissible);
   }
 
   update(observation: BattleObservation, now: number): void {
