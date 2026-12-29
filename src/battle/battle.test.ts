@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Battle } from './index.ts';
-import type { ActionKind, BattleEvent, BattleObservation, FighterId, TimelineSegment } from './index.ts';
+import type { ActionKind, BattleEvent, BattleObservation, FighterId, FramePhase, TimelineSegment } from './index.ts';
 
 interface LandedHit {
   readonly attacker: FighterId;
@@ -101,18 +101,35 @@ describe('間合い', () => {
 
   /** 後転を連打しても壁で止まり、隙を狩られることを確かめる */
   it('壁際の後転は離れられず、隙に小攻撃が当たる', () => {
-    const battle: Battle = new Battle({ positions: { p1: 310, p2: 400 } });
+    const battle: Battle = new Battle({ positions: { p1: 410, p2: 500 } });
     const hits: LandedHit[] = playUntil(battle, ['small', 'small'], ['rollBack'], 38);
     expect(hits).toEqual([{ attacker: 'p1', move: 'small', frame: 35 }]);
   });
 
   /** 壁を背負った相手への前転で、位置が入れ替わることを確かめる */
   it('壁際の相手へ前転すると、壁側に回り込む', () => {
-    const battle: Battle = new Battle({ positions: { p1: 310, p2: 400 } });
+    const battle: Battle = new Battle({ positions: { p1: 410, p2: 500 } });
     playUntil(battle, ['rollForward'], ['wait'], 38);
-    const observation: BattleObservation = battle.observe('p1');
-    expect(observation.self.position).toBeCloseTo(400);
-    expect(observation.opponent.position).toBeCloseTo(350);
+    expect(battle.observe('p1').self.position).toBeCloseTo(500);
+    expect(battle.observe('p2').self.position).toBeCloseTo(450);
+  });
+});
+
+describe('大攻撃の重さ', () => {
+  /** 小攻撃のはるか外から届くことを確かめる */
+  it('小攻撃の2倍の間合いからでも当たる', () => {
+    expect(firstHit(200, ['large'], ['wait'])).toEqual({ attacker: 'p1', move: 'large', frame: 18 });
+  });
+
+  /** 空振りの代償が、小攻撃ではなく大攻撃での反撃になるほど大きいことを確かめる */
+  it('すり抜けられると、大攻撃で反撃される', () => {
+    expect(firstHit(90, ['large'], ['rollForward', 'large'])).toEqual({ attacker: 'p2', move: 'large', frame: 56 });
+  });
+
+  /** 間合いの外へ一歩下がって空振りさせ、踏み込んで斬り返す攻防が成り立つことを確かめる */
+  it('先端の間合いで下がられると空振りし、踏み込んだ大攻撃で反撃される', () => {
+    const punish: Plan = ['back', 'wait', 'forward', 'large'];
+    expect(firstHit(200, ['large'], punish)).toEqual({ attacker: 'p2', move: 'large', frame: 48 });
   });
 });
 
@@ -128,9 +145,26 @@ describe('攻撃が当たったあと', () => {
 
   /** 壁際ではのけぞりで離れないぶん攻めた側が下がり、密着のまま固められないことを確かめる */
   it('壁際で小攻撃を当てると、攻撃した側が押し戻される', () => {
-    const battle: Battle = new Battle({ positions: { p1: 340, p2: 400 } });
+    const battle: Battle = new Battle({ positions: { p1: 440, p2: 500 } });
     playUntil(battle, ['small'], ['wait'], 30);
     expect(battle.observe('p1').distance).toBeCloseTo(90);
+  });
+
+  /** 出始めを潰したのか、空振りの隙に当てたのかを、画面で言い分けられることを確かめる */
+  it.each<[string, Plan, Plan, FramePhase]>([
+    ['出始め', ['small'], ['large'], 'startup'],
+    ['隙', ['spotDodge', 'small'], ['small'], 'recovery'],
+  ])('相手の攻撃の%sに当てたことが分かる', (_name: string, p1: Plan, p2: Plan, phase: FramePhase) => {
+    const battle: Battle = battleAt(90);
+    const plans: Record<FighterId, ActionKind[]> = { p1: [...p1], p2: [...p2] };
+    const hits: BattleEvent[] = [];
+    while (hits.length === 0) {
+      if (battle.phase === 'awaitingInput') {
+        submitFromPlans(battle, plans);
+      }
+      hits.push(...battle.step().filter((event: BattleEvent): boolean => event.type === 'hit'));
+    }
+    expect(hits[0]).toMatchObject({ attacker: 'p1', interrupted: { action: p2[0], phase } });
   });
 
   /** 同じフレームに当たったら両方がダメージを受け、同時に動けるようになることを確かめる */
@@ -156,7 +190,7 @@ describe('相手の行動の見え方', () => {
   it('始まって20F経った行動は正体と終わりが見える', () => {
     const battle: Battle = battleAt(300);
     playUntil(battle, ['wait', 'wait'], ['large'], 20);
-    expect(currentSegment(battle.observe('p1'), 'opponent')).toMatchObject({ kind: 'action', action: 'large', endFrame: 50 });
+    expect(currentSegment(battle.observe('p1'), 'opponent')).toMatchObject({ kind: 'action', action: 'large', endFrame: 70 });
   });
 
   /** 位置や間合いの変化から、隠れている行動を見抜けないことを確かめる */
@@ -168,13 +202,38 @@ describe('相手の行動の見え方', () => {
     expect(observation.distance).toBe(300);
   });
 
-  /** 短い行動は20Fを待たず、終わった時点で見えることを確かめる */
-  it('終わった行動は見える', () => {
+  /**
+   * 終わったかどうかも含めて、何をしていても見え方が同じことを確かめる。
+   * 「まだ動いている」と分かるだけで、大攻撃を見てから避けられてしまうため。
+   */
+  it.each<[ActionKind]>([
+    ['back'], ['forward'], ['small'], ['large'], ['spotDodge'], ['rollForward'], ['rollBack'],
+  ])('10F時点では、%sと「待つ」を見分けられない', (action: ActionKind) => {
+    const observeAt10F = (opponentAction: ActionKind): BattleObservation => {
+      const battle: Battle = battleAt(300);
+      playUntil(battle, ['wait'], [opponentAction], 10);
+      return battle.observe('p1');
+    };
+    expect(observeAt10F(action)).toEqual(observeAt10F('wait'));
+  });
+
+  /** 先に終わった行動から順に見え、続きの行動は隠れたままなことを確かめる */
+  it('20F経つと、終わった行動が見えて、続きの行動は隠れている', () => {
     const battle: Battle = battleAt(300);
-    playUntil(battle, ['large'], ['forward'], 10);
+    playUntil(battle, ['wait', 'wait'], ['forward', 'forward'], 20);
     const observation: BattleObservation = battle.observe('p1');
-    expect(currentSegment(observation, 'opponent')).toMatchObject({ kind: 'action', action: 'forward', endFrame: 10 });
+    expect(observation.opponent.timeline).toMatchObject([
+      { kind: 'action', action: 'forward', endFrame: 10 },
+      { kind: 'hidden', startFrame: 10 },
+    ]);
     expect(observation.distance).toBe(260);
+  });
+
+  /** 正体の見えている行動が終わった瞬間は、お互いに選ぶ番だと分かることを確かめる */
+  it('見えていた行動が終わると、相手も選ぶ番だと分かる', () => {
+    const battle: Battle = battleAt(300);
+    playUntil(battle, ['small'], ['small'], 30);
+    expect(battle.observe('p1').opponent.isChoosing).toBe(true);
   });
 
   /** 攻撃を当てたら、潰した行動の正体が分かることを確かめる */

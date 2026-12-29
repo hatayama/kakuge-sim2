@@ -1,5 +1,5 @@
 import { Fighter } from './fighter.ts';
-import type { ActionSegment, Direction, FighterSegment, Motion, StunSegment } from './fighter.ts';
+import type { ActionSegment, Direction, FighterRecord, FighterSegment, Motion, StunSegment } from './fighter.ts';
 import {
   BODY_SPACING,
   DEFAULT_HP,
@@ -12,13 +12,14 @@ import {
   ROLL_FRAMES,
   WALK_DISTANCE,
   actionSpecOf,
+  phaseAt,
 } from './moves.ts';
-import type { ActionKind, AttackKind, AttackSpec } from './moves.ts';
+import type { ActionKind, AttackKind, AttackSpec, FramePhase } from './moves.ts';
 
 export type FighterId = 'p1' | 'p2';
 export type BattlePhase = 'awaitingInput' | 'running' | 'finished';
 
-/** まだ正体の分からない相手の行動 */
+/** まだ見えていない間の相手。続けて何をしたかも、もう終わったかも分からない */
 export interface HiddenSegment {
   readonly kind: 'hidden';
   readonly startFrame: number;
@@ -30,9 +31,9 @@ export interface FighterObservation {
   readonly position: number;
   readonly facing: Direction;
   readonly hp: number;
-  /** 硬直が解けて、行動を選べる状態か */
+  /** 硬直が解けて、行動を選べる状態か。相手については、確実に分かるときだけtrue */
   readonly isChoosing: boolean;
-  /** 古い順。選択中でなければ、最後の要素が今の行動 */
+  /** 古い順。isChoosingでなければ、最後の要素が今の行動 */
   readonly timeline: readonly TimelineSegment[];
 }
 
@@ -52,13 +53,19 @@ export interface BattleObservation {
   readonly outcome: Outcome | null;
 }
 
+/** 当てられて打ち切られた行動と、そのときの段階 */
+export interface InterruptedAction {
+  readonly action: ActionKind;
+  readonly phase: FramePhase;
+}
+
 export interface HitEvent {
   readonly type: 'hit';
   readonly attacker: FighterId;
   readonly move: AttackKind;
   readonly damage: number;
   /** 当てたことで潰した相手の行動。のけぞり中に当てた場合はnull */
-  readonly interrupted: ActionKind | null;
+  readonly interrupted: InterruptedAction | null;
 }
 
 export interface EvadedEvent {
@@ -96,6 +103,8 @@ export class Battle {
   readonly #fighters: Readonly<Record<FighterId, Fighter>>;
   #frame: number = 0;
   #outcome: Outcome | null = null;
+  /** 最後に攻撃が当たったフレーム。まだ当たっていなければ、どの行動の開始よりも前 */
+  #lastHitFrame: number = -1;
 
   constructor(setup: BattleSetup = {}) {
     const positions: Readonly<Record<FighterId, number>> = setup.positions ?? {
@@ -254,11 +263,17 @@ export class Battle {
       attacker: hit.attackerId,
       move: hit.move,
       damage: attackSpecOf(hit.move).damage,
-      interrupted: target?.kind === 'action' ? target.action : null,
+      interrupted:
+        target?.kind === 'action'
+          ? { action: target.action, phase: phaseAt(target.action, this.#frame - target.startFrame) }
+          : null,
     };
   }
 
   #applyHits(hits: readonly PendingHit[]): void {
+    if (hits.length > 0) {
+      this.#lastHitFrame = this.#frame;
+    }
     for (const hit of hits) {
       const attacker: Fighter = this.#fighters[hit.attackerId];
       const spec: AttackSpec = attackSpecOf(hit.move);
@@ -296,44 +311,37 @@ export class Battle {
       facing: fighter.facing,
       hp: fighter.hp,
       isChoosing: fighter.current === null,
-      timeline: fighter.current === null ? [...fighter.finished] : [...fighter.finished, fighter.current],
+      timeline: segmentsOf(fighter.records),
     };
   }
 
   #observeAsOpponent(id: FighterId): FighterObservation {
     const open: FighterObservation = this.#observeOpenly(id);
-    const fighter: Fighter = this.#fighters[id];
-    if (fighter.current === null || !this.#isHidden(id)) {
+    const records: readonly FighterRecord[] = this.#fighters[id].records;
+    const firstHiddenIndex: number = records.findIndex(({ segment }: FighterRecord): boolean => this.#isHidden(segment));
+    const firstHidden: FighterRecord | undefined = records[firstHiddenIndex];
+    if (firstHidden === undefined) {
       return open;
     }
-    // 位置や向きが変わると行動の見当がついてしまうため、始めた瞬間の姿を見せる
+    // 位置の変化や、行動が終わったことだけでも正体の見当がつくため、見えなくなる直前の姿を見せる
+    const visible: readonly FighterSegment[] = segmentsOf(records.slice(0, firstHiddenIndex));
     return {
       ...open,
-      position: fighter.stanceAtStart.position,
-      facing: fighter.stanceAtStart.facing,
-      timeline: [...fighter.finished, { kind: 'hidden', startFrame: fighter.current.startFrame }],
+      ...firstHidden.startStance,
+      isChoosing: false,
+      timeline: [...visible, { kind: 'hidden', startFrame: firstHidden.segment.startFrame }],
     };
   }
 
-  #isHidden(id: FighterId): boolean {
-    const current: FighterSegment | null = this.#fighters[id].current;
-    if (current?.kind !== 'action' || this.#outcome !== null) {
-      return false;
-    }
-    const isOpponentHit: boolean = this.#wasHitDuring(opponentOf(id), current);
-    return !isOpponentHit && this.#frame - current.startFrame < REACTION_FRAMES;
-  }
-
-  /** 相手がこの行動の最中にのけぞり始めたか。始めたなら、当てた技の正体は明らかになっている */
-  #wasHitDuring(id: FighterId, action: ActionSegment): boolean {
-    const fighter: Fighter = this.#fighters[id];
-    const latest: FighterSegment | null | undefined = fighter.current ?? fighter.finished.at(-1);
-    return latest?.kind === 'stun' && latest.startFrame > action.startFrame;
+  /** 攻撃が当たると、そこまでの動きはすべて明らかになる */
+  #isHidden(segment: FighterSegment): boolean {
+    const visibleUntil: number = Math.max(this.#frame - REACTION_FRAMES, this.#lastHitFrame);
+    return this.#outcome === null && segment.startFrame > visibleUntil;
   }
 
   #sureHitsOf(id: FighterId): readonly AttackKind[] {
-    const opponentId: FighterId = opponentOf(id);
-    if (this.#fighters[id].current !== null || this.#fighters[opponentId].current === null || this.#isHidden(opponentId)) {
+    const opponentAction: FighterSegment | null = this.#fighters[opponentOf(id)].current;
+    if (this.#fighters[id].current !== null || opponentAction === null || this.#isHidden(opponentAction)) {
       return [];
     }
     const attacks: readonly AttackKind[] = ['small', 'large'];
@@ -353,6 +361,10 @@ export class Battle {
     }
     return false;
   }
+}
+
+function segmentsOf(records: readonly FighterRecord[]): readonly FighterSegment[] {
+  return records.map(({ segment }: FighterRecord): FighterSegment => segment);
 }
 
 function attackSpecOf(move: AttackKind): AttackSpec {

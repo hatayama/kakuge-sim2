@@ -34,12 +34,12 @@ export interface PhaseSpan extends FrameRange {
   readonly phase: FramePhase;
 }
 
-export const STAGE_HALF_WIDTH: number = 400;
+export const STAGE_HALF_WIDTH: number = 500;
 export const BODY_SPACING: number = 50;
 export const DEFAULT_HP: number = 100;
-export const DEFAULT_START_DISTANCE: number = 240;
+export const DEFAULT_START_DISTANCE: number = 320;
 
-/** 人間の反応速度の代わり。これより新しい行動は相手から見えない */
+/** 人間の反応速度の代わり。相手の動きは、このフレーム数だけ遅れて伝わる */
 export const REACTION_FRAMES: number = 20;
 
 /**
@@ -66,8 +66,8 @@ const ACTION_SPECS: Readonly<Record<ActionKind, ActionSpec>> = {
   },
   large: {
     label: '大攻撃',
-    total: 50,
-    attack: { active: { first: 18, last: 21 }, reach: 160, damage: 20, knockback: 120 },
+    total: 70,
+    attack: { active: { first: 18, last: 21 }, reach: 220, damage: 30, knockback: 140 },
     invincible: null,
   },
   spotDodge: { label: 'その場回避', total: 22, attack: null, invincible: { first: 2, last: 14 } },
@@ -96,6 +96,14 @@ export function phasesOf(kind: ActionKind): readonly PhaseSpan[] {
     return splitAround('invincible', spec.invincible, spec.total);
   }
   return [{ phase: 'move', first: 1, last: spec.total }];
+}
+
+export function phaseAt(kind: ActionKind, frame: number): FramePhase {
+  const span: PhaseSpan | undefined = phasesOf(kind).find((phase: PhaseSpan): boolean => contains(phase, frame));
+  if (span === undefined) {
+    throw new Error(`frame ${frame} is outside of ${kind}`);
+  }
+  return span.phase;
 }
 
 function splitAround(phase: FramePhase, range: FrameRange, total: number): readonly PhaseSpan[] {

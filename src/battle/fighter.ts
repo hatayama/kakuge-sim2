@@ -19,7 +19,19 @@ export interface StunSegment {
   readonly isInterrupted: boolean;
 }
 
+/** 立ち位置と向き。行動を隠している間、相手には始めた瞬間のものを見せる */
+export interface Stance {
+  readonly position: number;
+  readonly facing: Direction;
+}
+
 export type FighterSegment = ActionSegment | StunSegment;
+
+/** 行動と、それを始めた瞬間の姿の組 */
+export interface FighterRecord {
+  readonly segment: FighterSegment;
+  readonly startStance: Stance;
+}
 
 /** 行動や、のけぞりに伴う等速の移動 */
 export interface Motion {
@@ -28,28 +40,20 @@ export interface Motion {
   readonly frames: FrameRange;
 }
 
-/** 行動を始めた瞬間の立ち位置。行動を隠している間、相手にはこれを見せる */
-interface Stance {
-  readonly position: number;
-  readonly facing: Direction;
-}
-
 /** 1人分の状態。相手との関係（当たり判定や押し合い）は扱わない */
 export class Fighter {
   #position: number;
   #facing: Direction;
   #hp: number;
-  #current: FighterSegment | null = null;
+  #current: FighterRecord | null = null;
   #motion: Motion | null = null;
-  #stanceAtStart: Stance;
   #hasLanded: boolean = false;
-  readonly #finished: FighterSegment[] = [];
+  readonly #finished: FighterRecord[] = [];
 
   constructor(position: number, facing: Direction, hp: number) {
     this.#position = position;
     this.#facing = facing;
     this.#hp = hp;
-    this.#stanceAtStart = { position, facing };
   }
 
   get position(): number {
@@ -65,39 +69,36 @@ export class Fighter {
   }
 
   get current(): FighterSegment | null {
-    return this.#current;
+    return this.#current?.segment ?? null;
   }
 
-  get finished(): readonly FighterSegment[] {
-    return this.#finished;
-  }
-
-  get stanceAtStart(): Stance {
-    return this.#stanceAtStart;
+  /** 古い順の行動。今の行動があれば最後に含む */
+  get records(): readonly FighterRecord[] {
+    return this.#current === null ? [...this.#finished] : [...this.#finished, this.#current];
   }
 
   begin(action: ActionKind, frame: number, facing: Direction, motion: Motion | null): void {
     this.#facing = facing;
-    this.#stanceAtStart = { position: this.#position, facing };
     this.#motion = motion;
     this.#hasLanded = false;
-    this.#current = {
+    this.#record({
       kind: 'action',
       action,
       startFrame: frame,
       endFrame: frame + actionSpecOf(action).total,
       isInterrupted: false,
-    };
+    });
   }
 
   /** 攻撃を食らい、今の行動を打ち切ってのけぞる */
   sufferHit(damage: number, frame: number, stunEndFrame: number, knockback: Motion): void {
     if (this.#current !== null) {
-      this.#finished.push({ ...this.#current, endFrame: frame, isInterrupted: true });
+      const interrupted: FighterSegment = { ...this.#current.segment, endFrame: frame, isInterrupted: true };
+      this.#finished.push({ ...this.#current, segment: interrupted });
     }
     this.#hp = Math.max(0, this.#hp - damage);
     this.#motion = knockback;
-    this.#current = { kind: 'stun', startFrame: frame, endFrame: stunEndFrame, isInterrupted: false };
+    this.#record({ kind: 'stun', startFrame: frame, endFrame: stunEndFrame, isInterrupted: false });
   }
 
   markLanded(): void {
@@ -105,7 +106,7 @@ export class Fighter {
   }
 
   finishIfDone(frame: number): void {
-    if (this.#current === null || frame < this.#current.endFrame) {
+    if (this.#current === null || frame < this.#current.segment.endFrame) {
       return;
     }
     this.#finished.push(this.#current);
@@ -115,10 +116,10 @@ export class Fighter {
 
   /** このフレームに動く量（右が正） */
   displacementAt(frame: number): number {
-    if (this.#current === null || this.#motion === null) {
+    if (this.current === null || this.#motion === null) {
       return 0;
     }
-    if (!contains(this.#motion.frames, frame - this.#current.startFrame)) {
+    if (!contains(this.#motion.frames, frame - this.current.startFrame)) {
       return 0;
     }
     const frameCount: number = this.#motion.frames.last - this.#motion.frames.first + 1;
@@ -142,11 +143,11 @@ export class Fighter {
   }
 
   isInvincibleAt(frame: number): boolean {
-    if (this.#current?.kind !== 'action') {
+    if (this.current?.kind !== 'action') {
       return false;
     }
-    const invincible: FrameRange | null = actionSpecOf(this.#current.action).invincible;
-    return invincible !== null && contains(invincible, frame - this.#current.startFrame);
+    const invincible: FrameRange | null = actionSpecOf(this.current.action).invincible;
+    return invincible !== null && contains(invincible, frame - this.current.startFrame);
   }
 
   /** 前転で相手をすり抜けている最中か */
@@ -155,21 +156,25 @@ export class Fighter {
   }
 
   isDoing(action: ActionKind): boolean {
-    return this.#current?.kind === 'action' && this.#current.action === action;
+    return this.current?.kind === 'action' && this.current.action === action;
   }
 
   /** このフレームに判定が出ていて、まだ当てていない攻撃 */
   activeAttackAt(frame: number): AttackKind | null {
-    if (this.#current?.kind !== 'action' || this.#hasLanded) {
+    if (this.current?.kind !== 'action' || this.#hasLanded) {
       return null;
     }
-    const action: ActionKind = this.#current.action;
+    const action: ActionKind = this.current.action;
     if (action !== 'small' && action !== 'large') {
       return null;
     }
     const spec: ActionSpec = actionSpecOf(action);
     const attack: AttackSpec | null = spec.attack;
-    return attack !== null && contains(attack.active, frame - this.#current.startFrame) ? action : null;
+    return attack !== null && contains(attack.active, frame - this.current.startFrame) ? action : null;
+  }
+
+  #record(segment: FighterSegment): void {
+    this.#current = { segment, startStance: { position: this.#position, facing: this.#facing } };
   }
 }
 
