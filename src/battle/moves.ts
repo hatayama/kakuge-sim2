@@ -1,0 +1,107 @@
+/**
+ * 技の性能表。時間はフレーム（1/60秒）、長さはセンチメートル。
+ * 駆け引きの調整はこのファイルの数字だけで済むようにする。
+ */
+
+export type AttackKind = 'small' | 'large';
+export type MovementKind = 'back' | 'wait' | 'forward';
+export type DodgeKind = 'spotDodge' | 'rollForward' | 'rollBack';
+export type ActionKind = AttackKind | MovementKind | DodgeKind;
+
+export type FramePhase = 'startup' | 'active' | 'recovery' | 'invincible' | 'move' | 'wait';
+
+/** 行動の開始を0としたとき、firstフレーム目からlastフレーム目まで（両端を含む） */
+export interface FrameRange {
+  readonly first: number;
+  readonly last: number;
+}
+
+export interface AttackSpec {
+  readonly active: FrameRange;
+  readonly reach: number;
+  readonly damage: number;
+  readonly knockback: number;
+}
+
+export interface ActionSpec {
+  readonly label: string;
+  readonly total: number;
+  readonly attack: AttackSpec | null;
+  readonly invincible: FrameRange | null;
+}
+
+export interface PhaseSpan extends FrameRange {
+  readonly phase: FramePhase;
+}
+
+export const STAGE_HALF_WIDTH: number = 400;
+export const BODY_SPACING: number = 50;
+export const DEFAULT_HP: number = 100;
+export const DEFAULT_START_DISTANCE: number = 240;
+
+/** 人間の反応速度の代わり。これより新しい行動は相手から見えない */
+export const REACTION_FRAMES: number = 20;
+
+/**
+ * 攻撃を当てた側が、当てられた側より何フレーム先に動けるか。
+ * ガードがないので、4以上にすると最速の小攻撃をその場回避でもかわせず、永久コンボになる。
+ */
+export const HIT_ADVANTAGE: number = 2;
+
+export const KNOCKBACK_FRAMES: number = 8;
+export const WALK_DISTANCE: number = 40;
+export const ROLL_FRAMES: FrameRange = { first: 3, last: 22 };
+export const ROLL_DISTANCE: number = 160;
+export const ROLL_BEHIND_DISTANCE: number = 80;
+
+const ACTION_SPECS: Readonly<Record<ActionKind, ActionSpec>> = {
+  back: { label: '後退', total: 10, attack: null, invincible: null },
+  wait: { label: '待つ', total: 10, attack: null, invincible: null },
+  forward: { label: '前進', total: 10, attack: null, invincible: null },
+  small: {
+    label: '小攻撃',
+    total: 30,
+    attack: { active: { first: 5, last: 7 }, reach: 100, damage: 10, knockback: 30 },
+    invincible: null,
+  },
+  large: {
+    label: '大攻撃',
+    total: 50,
+    attack: { active: { first: 18, last: 21 }, reach: 160, damage: 20, knockback: 120 },
+    invincible: null,
+  },
+  spotDodge: { label: 'その場回避', total: 22, attack: null, invincible: { first: 2, last: 14 } },
+  rollForward: { label: '前転', total: 38, attack: null, invincible: ROLL_FRAMES },
+  rollBack: { label: '後転', total: 38, attack: null, invincible: ROLL_FRAMES },
+};
+
+export function actionSpecOf(kind: ActionKind): ActionSpec {
+  return ACTION_SPECS[kind];
+}
+
+export function contains(range: FrameRange, frame: number): boolean {
+  return range.first <= frame && frame <= range.last;
+}
+
+/** 行動全体を、発生・持続・無敵・隙などの区間に分ける */
+export function phasesOf(kind: ActionKind): readonly PhaseSpan[] {
+  const spec: ActionSpec = actionSpecOf(kind);
+  if (kind === 'wait') {
+    return [{ phase: 'wait', first: 1, last: spec.total }];
+  }
+  if (spec.attack !== null) {
+    return splitAround('active', spec.attack.active, spec.total);
+  }
+  if (spec.invincible !== null) {
+    return splitAround('invincible', spec.invincible, spec.total);
+  }
+  return [{ phase: 'move', first: 1, last: spec.total }];
+}
+
+function splitAround(phase: FramePhase, range: FrameRange, total: number): readonly PhaseSpan[] {
+  return [
+    { phase: 'startup', first: 1, last: range.first - 1 },
+    { phase, first: range.first, last: range.last },
+    { phase: 'recovery', first: range.last + 1, last: total },
+  ];
+}

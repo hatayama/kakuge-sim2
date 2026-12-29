@@ -1,0 +1,178 @@
+import { STAGE_HALF_WIDTH, actionSpecOf, contains } from './moves.ts';
+import type { ActionKind, ActionSpec, AttackKind, AttackSpec, FrameRange } from './moves.ts';
+
+/** 1は右、-1は左 */
+export type Direction = 1 | -1;
+
+export interface ActionSegment {
+  readonly kind: 'action';
+  readonly action: ActionKind;
+  readonly startFrame: number;
+  readonly endFrame: number;
+  readonly isInterrupted: boolean;
+}
+
+export interface StunSegment {
+  readonly kind: 'stun';
+  readonly startFrame: number;
+  readonly endFrame: number;
+  readonly isInterrupted: boolean;
+}
+
+export type FighterSegment = ActionSegment | StunSegment;
+
+/** 行動や、のけぞりに伴う等速の移動 */
+export interface Motion {
+  readonly direction: Direction;
+  readonly distance: number;
+  readonly frames: FrameRange;
+}
+
+/** 行動を始めた瞬間の立ち位置。行動を隠している間、相手にはこれを見せる */
+interface Stance {
+  readonly position: number;
+  readonly facing: Direction;
+}
+
+/** 1人分の状態。相手との関係（当たり判定や押し合い）は扱わない */
+export class Fighter {
+  #position: number;
+  #facing: Direction;
+  #hp: number;
+  #current: FighterSegment | null = null;
+  #motion: Motion | null = null;
+  #stanceAtStart: Stance;
+  #hasLanded: boolean = false;
+  readonly #finished: FighterSegment[] = [];
+
+  constructor(position: number, facing: Direction, hp: number) {
+    this.#position = position;
+    this.#facing = facing;
+    this.#hp = hp;
+    this.#stanceAtStart = { position, facing };
+  }
+
+  get position(): number {
+    return this.#position;
+  }
+
+  get facing(): Direction {
+    return this.#facing;
+  }
+
+  get hp(): number {
+    return this.#hp;
+  }
+
+  get current(): FighterSegment | null {
+    return this.#current;
+  }
+
+  get finished(): readonly FighterSegment[] {
+    return this.#finished;
+  }
+
+  get stanceAtStart(): Stance {
+    return this.#stanceAtStart;
+  }
+
+  begin(action: ActionKind, frame: number, facing: Direction, motion: Motion | null): void {
+    this.#facing = facing;
+    this.#stanceAtStart = { position: this.#position, facing };
+    this.#motion = motion;
+    this.#hasLanded = false;
+    this.#current = {
+      kind: 'action',
+      action,
+      startFrame: frame,
+      endFrame: frame + actionSpecOf(action).total,
+      isInterrupted: false,
+    };
+  }
+
+  /** 攻撃を食らい、今の行動を打ち切ってのけぞる */
+  sufferHit(damage: number, frame: number, stunEndFrame: number, knockback: Motion): void {
+    if (this.#current !== null) {
+      this.#finished.push({ ...this.#current, endFrame: frame, isInterrupted: true });
+    }
+    this.#hp = Math.max(0, this.#hp - damage);
+    this.#motion = knockback;
+    this.#current = { kind: 'stun', startFrame: frame, endFrame: stunEndFrame, isInterrupted: false };
+  }
+
+  markLanded(): void {
+    this.#hasLanded = true;
+  }
+
+  finishIfDone(frame: number): void {
+    if (this.#current === null || frame < this.#current.endFrame) {
+      return;
+    }
+    this.#finished.push(this.#current);
+    this.#current = null;
+    this.#motion = null;
+  }
+
+  /** このフレームに動く量（右が正） */
+  displacementAt(frame: number): number {
+    if (this.#current === null || this.#motion === null) {
+      return 0;
+    }
+    if (!contains(this.#motion.frames, frame - this.#current.startFrame)) {
+      return 0;
+    }
+    const frameCount: number = this.#motion.frames.last - this.#motion.frames.first + 1;
+    return (this.#motion.direction * this.#motion.distance) / frameCount;
+  }
+
+  /** 壁を越えないように動き、壁に阻まれて動けなかった量を返す */
+  moveBy(displacement: number): number {
+    const desired: number = this.#position + displacement;
+    this.#position = clampToStage(desired);
+    return desired - this.#position;
+  }
+
+  /** 今の行動を続けた場合の、将来の位置 */
+  projectedPosition(fromFrame: number, toFrame: number): number {
+    let position: number = this.#position;
+    for (let frame: number = fromFrame + 1; frame <= toFrame; frame++) {
+      position = clampToStage(position + this.displacementAt(frame));
+    }
+    return position;
+  }
+
+  isInvincibleAt(frame: number): boolean {
+    if (this.#current?.kind !== 'action') {
+      return false;
+    }
+    const invincible: FrameRange | null = actionSpecOf(this.#current.action).invincible;
+    return invincible !== null && contains(invincible, frame - this.#current.startFrame);
+  }
+
+  /** 前転で相手をすり抜けている最中か */
+  isPassingAt(frame: number): boolean {
+    return this.isDoing('rollForward') && this.isInvincibleAt(frame);
+  }
+
+  isDoing(action: ActionKind): boolean {
+    return this.#current?.kind === 'action' && this.#current.action === action;
+  }
+
+  /** このフレームに判定が出ていて、まだ当てていない攻撃 */
+  activeAttackAt(frame: number): AttackKind | null {
+    if (this.#current?.kind !== 'action' || this.#hasLanded) {
+      return null;
+    }
+    const action: ActionKind = this.#current.action;
+    if (action !== 'small' && action !== 'large') {
+      return null;
+    }
+    const spec: ActionSpec = actionSpecOf(action);
+    const attack: AttackSpec | null = spec.attack;
+    return attack !== null && contains(attack.active, frame - this.#current.startFrame) ? action : null;
+  }
+}
+
+function clampToStage(position: number): number {
+  return Math.min(STAGE_HALF_WIDTH, Math.max(-STAGE_HALF_WIDTH, position));
+}
