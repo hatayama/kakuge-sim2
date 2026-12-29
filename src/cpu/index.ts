@@ -1,5 +1,5 @@
 import { actionSpecOf } from '../battle/index.ts';
-import type { ActionKind, AttackKind, BattleObservation, TimelineSegment } from '../battle/index.ts';
+import type { ActionKind, ActionSegment, AttackKind, BattleObservation, TimelineSegment } from '../battle/index.ts';
 
 type Weights = Readonly<Partial<Record<ActionKind, number>>>;
 
@@ -99,8 +99,8 @@ function withCounters(base: Weights, counters: Counters, habits: readonly HabitK
 
 function recentHabitsOf(timeline: readonly TimelineSegment[]): readonly HabitKind[] {
   return timeline
-    .filter((segment: TimelineSegment) => segment.kind === 'action')
-    .map((segment): ActionKind => segment.action)
+    .filter((segment: TimelineSegment): segment is ActionSegment => segment.kind === 'action')
+    .map((segment: ActionSegment): ActionKind => segment.action)
     .filter((action: ActionKind): action is HabitKind => action in NEAR_COUNTERS)
     .slice(-HABIT_MEMORY);
 }

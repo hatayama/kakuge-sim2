@@ -1,5 +1,5 @@
 import { actionSpecOf, phasesOf } from '../battle/index.ts';
-import type { ActionKind, BattleObservation, TimelineSegment } from '../battle/index.ts';
+import type { ActionKind, BattleObservation, PhaseSpan, TimelineSegment } from '../battle/index.ts';
 import { CanvasSurface } from './canvas-surface.ts';
 import { ACCENT_COLOR, BAND_COLORS, BAND_LABELS, CPU_COLOR, FONT_FAMILY, PLAYER_COLOR } from './theme.ts';
 import type { BandKind } from './theme.ts';
@@ -198,7 +198,7 @@ function bandsOf(segment: TimelineSegment, end: number): readonly Band[] {
     return [{ kind: segment.kind, start: segment.startFrame, end }];
   }
   return phasesOf(segment.action)
-    .map((span): Band => ({
+    .map((span: PhaseSpan): Band => ({
       kind: span.phase,
       start: segment.startFrame + span.first - 1,
       end: Math.min(end, segment.startFrame + span.last),

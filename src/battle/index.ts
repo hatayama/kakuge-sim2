@@ -13,4 +13,5 @@ export type {
   TimelineSegment,
 } from './battle.ts';
 export { DEFAULT_HP, REACTION_FRAMES, STAGE_HALF_WIDTH, actionSpecOf, phaseAt, phasesOf } from './moves.ts';
-export type { ActionKind, ActionSpec, AttackKind, AttackSpec, FramePhase } from './moves.ts';
+export type { ActionKind, ActionSpec, AttackKind, AttackSpec, FramePhase, PhaseSpan } from './moves.ts';
+export type { ActionSegment } from './fighter.ts';
