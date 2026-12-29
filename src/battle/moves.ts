@@ -51,8 +51,11 @@ export const HIT_ADVANTAGE: number = 2;
 export const KNOCKBACK_FRAMES: number = 8;
 export const WALK_DISTANCE: number = 40;
 export const ROLL_FRAMES: FrameRange = { first: 3, last: 22 };
-export const ROLL_DISTANCE: number = 160;
+export const ROLL_BACK_DISTANCE: number = 160;
+/** 前転は、相手をこれだけ通り過ぎた背後まで転がる */
 export const ROLL_BEHIND_DISTANCE: number = 80;
+/** 前転で動ける上限。試合開始の間合いからでも、背後まで届く長さにする */
+export const ROLL_FORWARD_LIMIT: number = DEFAULT_START_DISTANCE + ROLL_BEHIND_DISTANCE;
 
 const ACTION_SPECS: Readonly<Record<ActionKind, ActionSpec>> = {
   back: { label: '後退', total: 10, attack: null, invincible: null },

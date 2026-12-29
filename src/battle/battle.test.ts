@@ -106,6 +106,27 @@ describe('間合い', () => {
     expect(hits).toEqual([{ attacker: 'p1', move: 'small', frame: 35 }]);
   });
 
+  /** 斬り合う間合いでも試合開始の間合いでも、前転が手前で止まらないことを確かめる */
+  it.each<[number]>([[90], [200], [260], [320]])('%dcm先の相手へ前転すると、背後に回り込む', (distance: number) => {
+    const battle: Battle = battleAt(distance);
+    playUntil(battle, ['rollForward'], [], 38);
+    expect(battle.observe('p1').self.position - battle.observe('p2').self.position).toBeCloseTo(80);
+  });
+
+  /** 転がり始めたあとに相手が動いても、歩いて下がるだけでは背後を守れないことを確かめる */
+  it('前転に合わせて一歩下がられても、背後に回り込む', () => {
+    const battle: Battle = battleAt(200);
+    playUntil(battle, ['rollForward'], ['back'], 38);
+    expect(battle.observe('p1').self.position).toBeGreaterThan(battle.observe('p2').self.position);
+  });
+
+  /** 端から端まで一気に詰められるほどには、前転が長くないことを確かめる */
+  it('遠すぎる相手への前転は、手前で止まる', () => {
+    const battle: Battle = battleAt(600);
+    playUntil(battle, ['rollForward'], [], 38);
+    expect(battle.observe('p2').self.position - battle.observe('p1').self.position).toBeCloseTo(200);
+  });
+
   /** 壁を背負った相手への前転で、位置が入れ替わることを確かめる */
   it('壁際の相手へ前転すると、壁側に回り込む', () => {
     const battle: Battle = new Battle({ positions: { p1: 410, p2: 500 } });
@@ -267,6 +288,14 @@ describe('相手の行動の見え方', () => {
   /** 確定と表示した大攻撃が、実際に当たることを確かめる */
   it('前転が見えてから出した大攻撃は当たる', () => {
     expect(firstHit(90, ['wait', 'wait', 'large'], ['rollForward'])).toEqual({ attacker: 'p1', move: 'large', frame: 38 });
+  });
+
+  /** 攻撃は出した瞬間の向きにしか当たらないので、すれ違う前に「確定」と見せると嘘になることを確かめる */
+  it('まだ手前にいる前転には、振っても背後へ抜けられるので確定と伝えない', () => {
+    const battle: Battle = battleAt(380);
+    playUntil(battle, ['wait', 'wait'], ['rollForward'], 20);
+    expect(battle.observe('p1').sureHits).toEqual([]);
+    expect(firstHit(380, ['wait', 'wait', 'small'], ['rollForward'])).toBeUndefined();
   });
 
   /** 確定の表示が、隠れている行動の手がかりにならないことを確かめる */

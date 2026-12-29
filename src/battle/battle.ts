@@ -7,8 +7,9 @@ import {
   HIT_ADVANTAGE,
   KNOCKBACK_FRAMES,
   REACTION_FRAMES,
+  ROLL_BACK_DISTANCE,
   ROLL_BEHIND_DISTANCE,
-  ROLL_DISTANCE,
+  ROLL_FORWARD_LIMIT,
   ROLL_FRAMES,
   WALK_DISTANCE,
   actionSpecOf,
@@ -179,8 +180,18 @@ export class Battle {
   #begin(id: FighterId, action: ActionKind): void {
     const fighter: Fighter = this.#fighters[id];
     const gap: number = this.#fighters[opponentOf(id)].position - fighter.position;
-    const facing: Direction = gap === 0 ? fighter.facing : gap > 0 ? 1 : -1;
+    const facing: Direction = this.#facingToOpponent(id);
     fighter.begin(action, this.#frame, facing, motionOf(action, facing, Math.abs(gap)));
+  }
+
+  /** 今行動を始めたら向く方向 */
+  #facingToOpponent(id: FighterId): Direction {
+    const fighter: Fighter = this.#fighters[id];
+    const gap: number = this.#fighters[opponentOf(id)].position - fighter.position;
+    if (gap === 0) {
+      return fighter.facing;
+    }
+    return gap > 0 ? 1 : -1;
   }
 
   #moveFighters(): void {
@@ -350,12 +361,14 @@ export class Battle {
 
   #willLand(id: FighterId, move: AttackKind): boolean {
     const opponent: Fighter = this.#fighters[opponentOf(id)];
+    const facing: Direction = this.#facingToOpponent(id);
     const spec: AttackSpec = attackSpecOf(move);
     const endFrame: number = opponent.current?.endFrame ?? this.#frame;
     const lastFrame: number = Math.min(this.#frame + spec.active.last, endFrame);
     for (let frame: number = this.#frame + spec.active.first; frame <= lastFrame; frame++) {
-      const gap: number = opponent.projectedPosition(this.#frame, frame) - this.#fighters[id].position;
-      if (!opponent.isInvincibleAt(frame) && Math.abs(gap) <= spec.reach) {
+      const gap: number = (opponent.projectedPosition(this.#frame, frame) - this.#fighters[id].position) * facing;
+      // 振り始めた向きは変えられないので、前転で背後へ抜けられたら当たらない
+      if (!opponent.isInvincibleAt(frame) && gap > 0 && gap <= spec.reach) {
         return true;
       }
     }
@@ -385,7 +398,7 @@ function motionOf(action: ActionKind, facing: Direction, distanceToOpponent: num
     case 'rollForward':
       return { direction: facing, distance: rollForwardDistance(distanceToOpponent), frames: ROLL_FRAMES };
     case 'rollBack':
-      return { direction: backward, distance: ROLL_DISTANCE, frames: ROLL_FRAMES };
+      return { direction: backward, distance: ROLL_BACK_DISTANCE, frames: ROLL_FRAMES };
     case 'small':
     case 'large':
     case 'spotDodge':
@@ -394,10 +407,7 @@ function motionOf(action: ActionKind, facing: Direction, distanceToOpponent: num
   }
 }
 
-/** 近ければ背後へ回り込み、遠ければ目の前まで近づく */
+/** 相手の背後まで転がる。遠すぎれば、届くところまで近づく */
 function rollForwardDistance(distanceToOpponent: number): number {
-  if (distanceToOpponent <= ROLL_DISTANCE) {
-    return distanceToOpponent + ROLL_BEHIND_DISTANCE;
-  }
-  return Math.min(ROLL_DISTANCE, distanceToOpponent - BODY_SPACING);
+  return Math.min(ROLL_FORWARD_LIMIT, distanceToOpponent + ROLL_BEHIND_DISTANCE);
 }
