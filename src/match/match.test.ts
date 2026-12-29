@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { TURN_FRAMES } from '../battle/index.ts';
-import type { ActionKind, BattleEvent, TimelineSegment } from '../battle/index.ts';
-import { Match } from './index.ts';
-import type { PlanItem } from './index.ts';
+import type { ActionKind, BattleEvent, BattleObservation, TimelineSegment } from '../battle/index.ts';
+import { Match, sceneOf } from './index.ts';
+import type { MatchUpdate, PlanItem, Reveal, Whiff } from './index.ts';
 
 /** CPUが必ず「待つ」を選ぶ乱数 */
 const ALWAYS_WAIT: () => number = () => 0;
@@ -10,11 +10,20 @@ const ALWAYS_WAIT: () => number = () => 0;
 /** CPUが2回歩いて近づき、28F目に前転を始める乱数。正体が見えるのは48F目 */
 const ROLL_AT_28: () => number = () => 0.5;
 
+/** CPUが歩いて近づき続ける乱数 */
+const WALK_IN: () => number = () => 0.99;
+
 function matchWith(random: () => number, ...actions: readonly ActionKind[]): Match {
   const match: Match = new Match(random);
   for (const action of actions) {
     match.add(action);
   }
+  return match;
+}
+
+function startedWith(random: () => number, ...actions: readonly ActionKind[]): Match {
+  const match: Match = matchWith(random, ...actions);
+  match.run();
   return match;
 }
 
@@ -26,8 +35,31 @@ function actionsOf(match: Match): readonly ActionKind[] {
   return match.plan.map(({ choice }: PlanItem): ActionKind => choice.action);
 }
 
-function advanceTimes(match: Match, frames: number, times: number): readonly BattleEvent[] {
-  return Array.from({ length: times }, (): readonly BattleEvent[] => match.advance(frames)).flat();
+function advanceTimes(match: Match, frames: number, times: number): void {
+  for (let count: number = 0; count < times; count++) {
+    match.advance(frames);
+  }
+}
+
+/** 自分の番が来るまで進め、途中の知らせをすべて集める */
+function playOn(match: Match): readonly MatchUpdate[] {
+  const updates: MatchUpdate[] = [];
+  while (!match.isPlayerTurn && !match.isFinished) {
+    updates.push(match.advance(1));
+  }
+  return updates;
+}
+
+function eventsOf(updates: readonly MatchUpdate[]): readonly BattleEvent[] {
+  return updates.flatMap(({ events }: MatchUpdate): readonly BattleEvent[] => events);
+}
+
+function revealsOf(updates: readonly MatchUpdate[]): readonly Reveal[] {
+  return updates.flatMap(({ reveal }: MatchUpdate): readonly Reveal[] => (reveal === null ? [] : [reveal]));
+}
+
+function whiffsOf(updates: readonly MatchUpdate[]): readonly Whiff[] {
+  return updates.flatMap(({ whiff }: MatchUpdate): readonly Whiff[] => (whiff === null ? [] : [whiff]));
 }
 
 describe('予定を組む', () => {
@@ -35,7 +67,7 @@ describe('予定を組む', () => {
   it('並べた予定を順に実行し、尽きたら自分の番に戻る', () => {
     const match: Match = matchWith(ALWAYS_WAIT, 'spotDodge', 'back', 'spotDodge');
     match.run();
-    match.advance(300);
+    playOn(match);
     expect(match.isPlayerTurn).toBe(true);
     expect(match.pauseReason).toBe('empty');
     expect(match.observe().frame).toBe(22 + 13 + 22);
@@ -81,7 +113,7 @@ describe('予定を組む', () => {
     match.add('small');
     match.remove(0);
     match.resize(0, 60);
-    match.advance(100);
+    playOn(match);
     expect(match.observe().frame).toBe(13);
   });
 
@@ -101,7 +133,7 @@ describe('途中で止まる', () => {
     const match: Match = matchWith(ROLL_AT_28, 'wait', 'large');
     match.resize(0, 60);
     match.run();
-    match.advance(300);
+    playOn(match);
     expect(match.isPlayerTurn).toBe(true);
     expect(match.pauseReason).toBe('sighted');
     expect(match.observe().frame).toBe(48);
@@ -120,14 +152,14 @@ describe('途中で止まる', () => {
     const match: Match = matchWith(ROLL_AT_28, 'wait');
     match.resize(0, 60);
     match.run();
-    match.advance(300);
+    playOn(match);
     match.resize(0, 5);
     expect(framesOf(match)).toEqual([48]);
     match.resize(0, 52);
     expect(framesOf(match)).toEqual([52]);
     match.swap(0, 1);
     match.run();
-    match.advance(300);
+    playOn(match);
     expect(match.observe().self.timeline[0]).toMatchObject({ kind: 'action', action: 'wait', endFrame: 55 });
   });
 
@@ -135,7 +167,7 @@ describe('途中で止まる', () => {
   it('技を出している途中で相手の技が見えたら、硬直が解けてから止まる', () => {
     const match: Match = matchWith(ROLL_AT_28, 'small', 'small', 'small');
     match.run();
-    match.advance(300);
+    playOn(match);
     // 2回目の小攻撃が60Fに終わり、背後に回られているので振り向いてから止まる
     expect(match.observe().frame).toBe(60 + TURN_FRAMES);
     expect(match.pauseReason).toBe('sighted');
@@ -147,8 +179,7 @@ describe('途中で止まる', () => {
     const match: Match = matchWith(ALWAYS_WAIT, 'forward', 'small', 'small');
     match.resize(0, 60);
     match.run();
-    expect(match.advance(300)).toMatchObject([{ type: 'hit', attacker: 'p1' }]);
-    match.advance(300);
+    expect(eventsOf(playOn(match))).toMatchObject([{ type: 'hit', attacker: 'p1' }]);
     expect(match.isPlayerTurn).toBe(true);
     expect(match.pauseReason).toBe('landed');
     expect(actionsOf(match)).toEqual(['small']);
@@ -187,7 +218,7 @@ describe('試合の進行', () => {
     const match: Match = matchWith(ALWAYS_WAIT, 'forward', 'small');
     match.resize(0, 57);
     match.run();
-    expect(match.advance(300)).toMatchObject([{ type: 'hit', attacker: 'p1', move: 'small', interrupted: { action: 'wait' } }]);
+    expect(match.advance(300).events).toMatchObject([{ type: 'hit', attacker: 'p1', move: 'small', interrupted: { action: 'wait' } }]);
     expect(match.observe().frame).toBe(65);
   });
 
@@ -202,5 +233,100 @@ describe('試合の進行', () => {
       return match.observe().opponent.timeline;
     };
     expect(cpuTimelineWith('large', 'large')).toEqual(cpuTimelineWith('wait'));
+  });
+});
+
+describe('見えていなかった動き', () => {
+  /**
+   * 隠れていた分を飛ばすと、相手が瞬間移動したように見える。
+   * 自分が技の途中でもその場で知らせ、20Fぶんを1フレームずつたどれることを確かめる。
+   */
+  it('自分の技の途中でも、相手の技が見えたフレームで止まり、隠れていた20Fをたどれる', () => {
+    const match: Match = matchWith(ROLL_AT_28, 'large');
+    match.run();
+    match.advance(47);
+    const { reveal }: MatchUpdate = match.advance(300);
+    expect(match.observe().frame).toBe(48);
+    expect(match.isPlayerTurn).toBe(false);
+    if (reveal === null) {
+      throw new Error('nothing was revealed');
+    }
+    expect([reveal.from, reveal.to]).toEqual([28, 48]);
+
+    const positions: readonly number[] = Array.from(
+      { length: 21 },
+      (_: unknown, passed: number): number => sceneOf(reveal, 28 + passed).opponent.position,
+    );
+    const steps: readonly number[] = positions.slice(1).map((position: number, at: number): number =>
+      Math.abs(position - (positions[at] ?? 0)),
+    );
+    expect(positions[0]).toBeCloseTo(reveal.before.opponent.position);
+    expect(positions.at(-1)).toBeCloseTo(match.observe().opponent.position);
+    expect(Math.max(...steps)).toBeLessThan(20);
+  });
+
+  /** たどっている間に自分や体力まで動くと、時間が止まっているように見えない */
+  it('たどっている間は、相手の動きのほかは、見える直前のまま変わらない', () => {
+    const [reveal]: readonly Reveal[] = revealsOf(playOn(startedWith(ROLL_AT_28, 'large')));
+    if (reveal === undefined) {
+      throw new Error('nothing was revealed');
+    }
+    const scene: BattleObservation = sceneOf(reveal, 38);
+    expect(scene.self).toEqual(reveal.before.self);
+    expect(scene.frame).toBe(reveal.before.frame);
+    expect(scene.opponent.hp).toBe(reveal.before.opponent.hp);
+    expect(scene.opponent.timeline.at(-1)).toMatchObject({ kind: 'action', action: 'rollForward', startFrame: 28 });
+  });
+
+  /** 見えないうちに斬り合いになったら、そこまでの動きだけをたどれることを確かめる */
+  it('隠れている間に攻撃が当たると、当たるまでの動きをたどれる', () => {
+    const match: Match = matchWith(WALK_IN, 'wait', 'large');
+    match.resize(0, 35);
+    match.run();
+    const struck: MatchUpdate | undefined = playOn(match).find(({ events }: MatchUpdate): boolean => events.length > 0);
+    // 歩いている途中は20F前まで見えていて、56Fに大攻撃が当たる
+    expect(struck?.reveal).toMatchObject({ from: 35, to: 56 });
+  });
+
+  /** 立って待っていただけの相手に当てるたびに止まると、固まったように見える */
+  it('隠れている間ただ待っていた相手なら、止まらない', () => {
+    const match: Match = matchWith(ALWAYS_WAIT, 'forward', 'small');
+    match.resize(0, 57);
+    match.run();
+    expect(revealsOf(playOn(match))).toEqual([]);
+  });
+
+  /** 歩きの終わりが見えるたびに止まると、試合が進まなくなる */
+  it('歩きや待ちが見えただけでは止まらない', () => {
+    const match: Match = startedWith(ROLL_AT_28, 'wait', 'wait', 'wait');
+    expect(revealsOf(playOn(match))).toEqual([]);
+    expect(match.observe().frame).toBe(39);
+  });
+});
+
+describe('空振り', () => {
+  /** 当たらなかった理由を、相手の動きが見える時刻まで待ってから伝えることを確かめる */
+  it('届かなかった攻撃は、そのときの相手が見えてから、どれだけ離れていたかを伝える', () => {
+    const match: Match = startedWith(ALWAYS_WAIT, 'small');
+    // 判定が消えるのは7F。相手がそのとき隙の途中だったことは、隙に入った6Fが見える26Fに分かる
+    advanceTimes(match, 1, 25);
+    expect(match.observe().frame).toBe(25);
+    expect(match.advance(1).whiff).toEqual({ move: 'small', distance: 320, isBehind: false, opponentAction: 'wait' });
+  });
+
+  /** すれ違われて空振りしたのを、間合いの読み違いと取り違えないことを確かめる */
+  it('背後に回られた空振りは、背後にいたことを伝える', () => {
+    const match: Match = matchWith(ROLL_AT_28, 'wait', 'large');
+    match.resize(0, 25);
+    match.run();
+    expect(whiffsOf(playOn(match))).toMatchObject([{ move: 'large', isBehind: true, opponentAction: 'rollForward' }]);
+  });
+
+  /** 当たった攻撃まで空振りと言わないことを確かめる */
+  it('当たった攻撃は、空振りと伝えない', () => {
+    const match: Match = matchWith(ALWAYS_WAIT, 'forward', 'small');
+    match.resize(0, 57);
+    match.run();
+    expect(whiffsOf(playOn(match))).toEqual([]);
   });
 });

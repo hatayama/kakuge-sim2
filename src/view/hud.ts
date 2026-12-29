@@ -6,6 +6,14 @@ import { describeTurn } from './narration.ts';
 const MESSAGE_DURATION_MS: number = 1800;
 const IS_TOUCH: boolean = window.matchMedia('(hover: none)').matches;
 
+export interface HudState {
+  readonly observation: BattleObservation;
+  readonly isPlayerTurn: boolean;
+  /** 時間を止めて、隠れていた相手の動きを見せている間の説明。ふだんはnull */
+  readonly replayCaption: string | null;
+  readonly now: number;
+}
+
 /** 体力・間合い・番の表示と、起きたことの一言 */
 export class Hud {
   readonly #playerHp: HTMLMeterElement;
@@ -65,11 +73,13 @@ export class Hud {
     this.#lessonHint.classList.toggle('lesson__hint--ready', isDismissible);
   }
 
-  update(observation: BattleObservation, isPlayerTurn: boolean, now: number): void {
+  update({ observation, isPlayerTurn, replayCaption, now }: HudState): void {
     this.#playerHp.value = observation.self.hp;
     this.#cpuHp.value = observation.opponent.hp;
-    setText(this.#turn, describeTurn(observation, isPlayerTurn));
-    this.#turn.classList.toggle('hud__turn--mine', isPlayerTurn && observation.outcome === null);
+    // 下の一言の場所に出すと、見てほしい相手の動きに被る
+    setText(this.#turn, replayCaption === null ? describeTurn(observation, isPlayerTurn) : `停止中：${replayCaption}`);
+    this.#turn.classList.toggle('hud__turn--mine', isPlayerTurn && replayCaption === null && observation.outcome === null);
+    this.#turn.classList.toggle('hud__turn--replay', replayCaption !== null);
     const isStale: boolean = observation.opponent.timeline.at(-1)?.kind === 'hidden';
     setText(this.#distance, `間合い ${(observation.distance / 100).toFixed(1)}m${isStale ? '？' : ''}`);
     this.#message.classList.toggle('hud__message--visible', now < this.#messageExpiresAt);

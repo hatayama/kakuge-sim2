@@ -75,6 +75,8 @@ export interface TimelineFrame {
   readonly plan: PlanView | null;
   /** 斬られた理由として見比べる2つの行動 */
   readonly focus: ClashFocus | null;
+  /** 時間を止めて相手の動きをたどっている間の、たどり終えた時刻。ふだんはnull */
+  readonly replayedUntil: number | null;
   readonly deltaSeconds: number;
 }
 
@@ -128,7 +130,11 @@ export class TimelineView {
     this.#drawGrid(playerLane);
     this.#drawGrid(cpuLane);
     this.#drawLane(playerLane, past, frame.focus, frame.focus?.self ?? null);
-    this.#drawLane(cpuLane, frame.observation.opponent.timeline, frame.focus, frame.focus?.opponent ?? null);
+    if (frame.replayedUntil === null) {
+      this.#drawLane(cpuLane, frame.observation.opponent.timeline, frame.focus, frame.focus?.opponent ?? null);
+    } else {
+      this.#drawReplayedLane(cpuLane, frame.observation.opponent.timeline, frame.replayedUntil);
+    }
     this.#drawPlan(playerLane, frame.plan?.selected ?? null);
     if (frame.plan?.items.length === 0) {
       this.#drawHint(playerLane);
@@ -268,6 +274,21 @@ export class TimelineView {
       this.#drawSegments(lane, [compared]);
       this.#drawOutline(lane, compared);
     }
+  }
+
+  /** 「？」だった所を、たどった時刻まで本当の行動に描き変えていく */
+  #drawReplayedLane(lane: Lane, timeline: readonly TimelineSegment[], until: number): void {
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    const cursorX: number = this.#toX(until);
+    this.#drawBand(lane, { kind: 'hidden', start: until, end: this.#time });
+    context.save();
+    context.beginPath();
+    context.rect(0, lane.y, cursorX, lane.height);
+    context.clip();
+    this.#drawSegments(lane, timeline);
+    context.restore();
+    context.fillStyle = CPU_COLOR;
+    context.fillRect(cursorX - 1.5, lane.y - 3, 3, lane.height + 6);
   }
 
   #drawOutline(lane: Lane, segment: ComparedSegment): void {

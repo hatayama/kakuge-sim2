@@ -58,6 +58,8 @@ export interface StageFrame {
   /** 予定の中で最初に出す攻撃。なければnull */
   readonly plannedAttack: ForecastStep | null;
   readonly now: number;
+  /** 相手だけを過去の時刻で見せるときの、その時刻。ふだんはtimeと同じ */
+  readonly opponentTime: number;
   readonly deltaSeconds: number;
 }
 
@@ -92,7 +94,7 @@ export class StageView {
     const { observation }: StageFrame = frame;
     const follow: number = 1 - Math.exp(-FOLLOW_SPEED * frame.deltaSeconds);
     this.#player.update(observation.self, observation.distance, frame.time, follow);
-    this.#cpu.update(observation.opponent, observation.distance, frame.time, follow);
+    this.#cpu.update(observation.opponent, observation.distance, frame.opponentTime, follow);
 
     this.#surface.beginFrame();
     const camera: Camera = this.#updateCamera(this.#player.x, this.#cpu.x, follow * 0.5);
@@ -102,8 +104,8 @@ export class StageView {
     this.#drawBackdrop(context, camera);
     this.#drawFloor(context, camera);
     this.#drawReach(context, camera, frame);
-    this.#drawFighter(context, camera, observation.opponent, this.#cpu, CPU_LOOK, frame);
-    this.#drawFighter(context, camera, observation.self, this.#player, PLAYER_LOOK, frame);
+    this.#drawFighter(context, camera, observation.opponent, this.#cpu, CPU_LOOK, frame, frame.opponentTime);
+    this.#drawFighter(context, camera, observation.self, this.#player, PLAYER_LOOK, frame, frame.time);
     this.#drawRemainingTags(context, camera, frame);
     this.#drawSparks(context, camera, frame.now);
     context.restore();
@@ -207,9 +209,10 @@ export class StageView {
     puppet: Puppet,
     look: FighterLook,
     frame: StageFrame,
+    time: number,
   ): void {
     const segment: TimelineSegment | undefined = fighter.isChoosing ? undefined : fighter.timeline.at(-1);
-    const elapsed: number = segment === undefined ? 0 : Math.max(0, frame.time - segment.startFrame);
+    const elapsed: number = segment === undefined ? 0 : Math.max(0, time - segment.startFrame);
     const band: BandKind | null = bandAt(segment, elapsed);
     const facing: number = facingOf(fighter, frame.observation);
     const screenX: number = this.#toScreenX(camera, puppet.x + puppet.lunge * facing);
@@ -241,7 +244,7 @@ export class StageView {
   }
 
   /** どちらが先に動けるかを、キャラを見たまま比べられるようにする */
-  #drawRemainingTags(context: CanvasRenderingContext2D, camera: Camera, { observation, time }: StageFrame): void {
+  #drawRemainingTags(context: CanvasRenderingContext2D, camera: Camera, { observation, time, opponentTime }: StageFrame): void {
     if (observation.outcome !== null) {
       return;
     }
@@ -249,7 +252,7 @@ export class StageView {
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     const tags: readonly RemainingTag[] = [
-      this.#remainingTagOf(context, camera, observation.opponent, this.#cpu, time),
+      this.#remainingTagOf(context, camera, observation.opponent, this.#cpu, opponentTime),
       this.#remainingTagOf(context, camera, observation.self, this.#player, time),
     ].filter((tag: RemainingTag | null): tag is RemainingTag => tag !== null);
     const hudBottom: number = this.#surface.height < COMPACT_STAGE_HEIGHT ? COMPACT_HUD_BOTTOM : HUD_BOTTOM;

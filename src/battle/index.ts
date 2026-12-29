@@ -39,4 +39,4 @@ export type {
   PhaseSpan,
   TechniqueKind,
 } from './moves.ts';
-export type { ActionSegment, RunningMovement, TurnSegment } from './fighter.ts';
+export type { ActionSegment, RunningMovement, Stance, TurnSegment } from './fighter.ts';

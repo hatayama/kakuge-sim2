@@ -1,4 +1,4 @@
-import { Battle, MAX_MOVEMENT_FRAMES, isMovement, isMovementKind } from '../battle/index.ts';
+import { Battle, MAX_MOVEMENT_FRAMES, isAttack, isMovement, isMovementKind } from '../battle/index.ts';
 import type {
   ActionKind,
   AttackForecast,
@@ -9,9 +9,13 @@ import type {
   ForecastStep,
   MovementChoice,
   RunningMovement,
-  TimelineSegment,
 } from '../battle/index.ts';
 import { chooseCpuAction, shouldCpuCutShort } from '../cpu/index.ts';
+import { countSighted, revealBetween, whiffOf } from './reveal.ts';
+import type { Reveal, Swing, Whiff } from './reveal.ts';
+
+export { sceneOf } from './reveal.ts';
+export type { Reveal, Whiff } from './reveal.ts';
 
 export const PLAYER: FighterId = 'p1';
 const CPU: FighterId = 'p2';
@@ -20,6 +24,17 @@ export const DEFAULT_MOVEMENT_FRAMES: number = 10;
 
 /** 時間が止まって、予定を組み直せるようになった理由 */
 export type PauseReason = 'empty' | 'sighted' | 'landed' | 'struck';
+
+/** 時間を進めて分かったこと */
+export interface MatchUpdate {
+  readonly events: readonly BattleEvent[];
+  /** 隠れていた相手の動きが明らかになったときだけ持つ */
+  readonly reveal: Reveal | null;
+  /** 自分の攻撃が届かなかったと分かったときだけ持つ。相手が見えてから伝えるので、振った瞬間より遅れる */
+  readonly whiff: Whiff | null;
+}
+
+const NOTHING_HAPPENED: MatchUpdate = { events: [], reveal: null, whiff: null };
 
 /** 予定の1つ。先頭には、続けている途中の待つ・歩くが入ることがある */
 export interface PlanItem {
@@ -44,6 +59,8 @@ export class Match {
   #isPlayerTurn: boolean = true;
   /** 前に止まってから起きた、予定を考え直すきっかけ */
   #news: PauseReason = 'empty';
+  /** 当たったか外れたかが、まだ分かっていない自分の攻撃 */
+  #swing: Swing | null = null;
   /** 1フレームに満たない、まだ進めていない時間 */
   #pendingFrames: number = 0;
 
@@ -163,26 +180,26 @@ export class Match {
   }
 
   /**
-   * 時間を進め、起きたことを返す。
+   * 時間を進め、分かったことを返す。
    * プレイヤーの番になるか、何かが起きたフレームで止まり、余った時間は捨てる。
    */
-  advance(frames: number): readonly BattleEvent[] {
+  advance(frames: number): MatchUpdate {
     this.#pendingFrames += frames;
     while (this.#pendingFrames >= 1 && !this.#isPlayerTurn && !this.isFinished) {
       this.#pendingFrames--;
-      const events: readonly BattleEvent[] = this.#step();
-      if (events.length > 0) {
+      const update: MatchUpdate = this.#step();
+      if (update.events.length > 0 || update.reveal !== null || update.whiff !== null) {
         this.#pendingFrames = 0;
-        return events;
+        return update;
       }
     }
     if (this.#isPlayerTurn || this.isFinished) {
       this.#pendingFrames = 0;
     }
-    return [];
+    return NOTHING_HAPPENED;
   }
 
-  #step(): readonly BattleEvent[] {
+  #step(): MatchUpdate {
     // プレイヤーの入力を反映する前の戦況で決めさせて、後出しにならないようにする
     const cpuView: BattleObservation = this.#battle.observe(CPU);
     const cpuChoice: Choice | null = this.#isAwaiting(CPU) ? chooseCpuAction(cpuView, this.#random) : null;
@@ -198,11 +215,24 @@ export class Match {
       ...(this.#isAwaiting(PLAYER) ? { [PLAYER]: this.#takeNext() } : {}),
     });
 
-    const sightedBefore: number = countSighted(this.observe());
+    const before: BattleObservation = this.observe();
     const events: readonly BattleEvent[] = this.#battle.step();
-    this.#news = newsOf(events) ?? (countSighted(this.observe()) > sightedBefore ? 'sighted' : this.#news);
+    const after: BattleObservation = this.observe();
+    this.#news = newsOf(events) ?? (countSighted(after) > countSighted(before) ? 'sighted' : this.#news);
     this.#pauseIfNeeded();
-    return events;
+    return { events, reveal: revealBetween(before, after, events), whiff: this.#settleSwing(events, after) };
+  }
+
+  /** 当たる・避けられる・潰されるのどれでもなく終わった攻撃を、相手が見えた時点で空振りとみなす */
+  #settleSwing(events: readonly BattleEvent[], after: BattleObservation): Whiff | null {
+    if (events.length > 0) {
+      this.#swing = null;
+    }
+    const whiff: Whiff | null = this.#swing === null ? null : whiffOf(this.#swing, after);
+    if (whiff !== null) {
+      this.#swing = null;
+    }
+    return whiff;
   }
 
   /** 動きを変えられる時に、考え直すきっかけがあるか予定が尽きていれば止める */
@@ -218,6 +248,9 @@ export class Match {
       throw new Error('the plan is empty');
     }
     this.#queue = rest;
+    if (isAttack(next.action)) {
+      this.#swing = { move: next.action, startFrame: this.#battle.observe(PLAYER).frame };
+    }
     return next;
   }
 
@@ -256,11 +289,4 @@ function newsOf(events: readonly BattleEvent[]): PauseReason | null {
     return 'struck';
   }
   return hitters.includes(PLAYER) ? 'landed' : null;
-}
-
-/** 正体の見えている、相手の技の数。待つ・歩くは、見えても予定を変えるほどのことではないので数えない */
-function countSighted({ opponent }: BattleObservation): number {
-  return opponent.timeline.filter(
-    (segment: TimelineSegment): boolean => segment.kind === 'action' && !isMovementKind(segment.action),
-  ).length;
 }

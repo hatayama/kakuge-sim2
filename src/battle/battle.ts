@@ -35,6 +35,8 @@ export interface FighterObservation {
   readonly isChoosing: boolean;
   /** 古い順。isChoosingでなければ、最後の要素が今の行動 */
   readonly timeline: readonly TimelineSegment[];
+  /** 添字の時刻の立ち位置。相手については、分かっている時刻までしかない */
+  readonly path: readonly Stance[];
 }
 
 /** 片方の立場から見える戦況。隠れている情報は含まない */
@@ -171,6 +173,7 @@ export class Battle {
       hp: fighter.hp,
       isChoosing: fighter.current === null,
       timeline: fighter.segments,
+      path: fighter.pathUntil(this.#arena.frame),
     };
   }
 
@@ -186,6 +189,7 @@ export class Battle {
       ...this.#lastSeenStanceOf(id),
       isChoosing: false,
       timeline: [...timeline, { kind: 'hidden', startFrame: knownUntil }],
+      path: this.#arena.fighter(id).pathUntil(knownUntil),
     };
   }
 

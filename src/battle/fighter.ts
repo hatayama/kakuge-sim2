@@ -115,6 +115,11 @@ export class Fighter {
     this.#stances[frame] = { position: this.#position, facing: this.#facing };
   }
 
+  /** 試合の始めからframeまでの姿。添字が時刻になる */
+  pathUntil(frame: number): readonly Stance[] {
+    return this.#stances.slice(0, frame + 1);
+  }
+
   stanceAt(frame: number): Stance {
     const stance: Stance | undefined = this.#stances[frame];
     if (stance === undefined) {

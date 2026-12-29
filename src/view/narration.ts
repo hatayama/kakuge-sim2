@@ -1,4 +1,4 @@
-import { actionSpecOf, isMovementKind } from '../battle/index.ts';
+import { actionSpecOf, attackSpecOf, isMovementKind } from '../battle/index.ts';
 import type {
   ActionKind,
   BattleEvent,
@@ -10,6 +10,7 @@ import type {
   Outcome,
   TimelineSegment,
 } from '../battle/index.ts';
+import type { Reveal, Whiff } from '../match/index.ts';
 
 /** 起きたことを、プレイヤーから見た一言にする。伝えることがなければnull */
 export function narrateEvents(events: readonly BattleEvent[], player: FighterId): string | null {
@@ -30,12 +31,44 @@ export function narrateEvents(events: readonly BattleEvent[], player: FighterId)
     : `相手の${labelOf(evaded.move)}をかわした！`;
 }
 
-/** 相手の技が見えて止まったことを伝える */
-export function narrateSighting({ opponent }: BattleObservation): string | null {
-  const sighted: TimelineSegment | undefined = opponent.timeline.findLast(
+/** 隠れていた相手の技の正体と、それで立ち位置がどう変わったか */
+export function narrateReveal({ before, after }: Reveal): string {
+  const sighted: TimelineSegment | undefined = after.opponent.timeline.findLast(
     (segment: TimelineSegment): boolean => segment.kind === 'action' && !isMovementKind(segment.action),
   );
-  return sighted?.kind === 'action' ? `相手の${labelOf(sighted.action)}が見えた！` : null;
+  if (sighted?.kind !== 'action') {
+    return '相手はこう動いていた';
+  }
+  switch (sighted.action) {
+    case 'rollForward':
+      return isOnOtherSide(before, after) ? '相手は前転で背後に回っていた！' : '相手は前転で近づいていた！';
+    case 'rollBack':
+      return '相手は後転で離れていた！';
+    default:
+      return `相手は${labelOf(sighted.action)}を出していた！`;
+  }
+}
+
+/** 攻撃がなぜ届かなかったか */
+export function narrateWhiff({ move, distance, isBehind, opponentAction }: Whiff): string {
+  const result: string = `${labelOf(move)}は空振り`;
+  if (isBehind) {
+    return `${result}：相手は${opponentAction === 'rollForward' ? '前転で' : ''}背後にいた`;
+  }
+  const escape: string = opponentAction === 'back' ? '下がって' : opponentAction === 'rollBack' ? '後転で離れて' : '';
+  return `${result}：相手は${escape}${toMeters(distance)}先にいた（届くのは${toMeters(attackSpecOf(move).reach)}）`;
+}
+
+function isOnOtherSide(before: BattleObservation, after: BattleObservation): boolean {
+  return sideOfOpponent(before) !== sideOfOpponent(after);
+}
+
+function sideOfOpponent({ self, opponent }: BattleObservation): number {
+  return Math.sign(opponent.position - self.position);
+}
+
+function toMeters(centimeters: number): string {
+  return `${(centimeters / 100).toFixed(1)}m`;
 }
 
 /** 今どちらの番で、相手がどんな状態かを説明する */

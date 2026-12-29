@@ -677,6 +677,28 @@ describe('予定を悟られない', () => {
   });
 });
 
+describe('立ち位置の記録', () => {
+  /** 相手の記録が見えた所までで終わり、隠れている動きがそこから漏れないことを確かめる */
+  it('隠れている相手の記録は、最後に見えた時刻で終わる', () => {
+    const battle: Battle = battleAt(200);
+    playUntil(battle, [wait(60)], [forward(8), 'rollForward'], 30);
+    const { opponent, self }: BattleObservation = battle.observe('p1');
+    expect(opponent.path).toHaveLength(11 + 1);
+    expect(opponent.path.at(-1)?.position).toBeCloseTo(100 - 8 * 4);
+    expect(self.path).toHaveLength(30 + 1);
+  });
+
+  /** 正体が見えたら、隠れていた間にどう動いたかを後からたどれることを確かめる */
+  it('技が見えると、隠れていた間の立ち位置もすべて分かる', () => {
+    const battle: Battle = battleAt(90);
+    playUntil(battle, [wait(60)], ['rollForward'], 20);
+    const { opponent, frame }: BattleObservation = battle.observe('p1');
+    expect(opponent.path).toHaveLength(frame + 1);
+    expect(opponent.path[2]?.position).toBeCloseTo(45);
+    expect(opponent.path[12]?.position).toBeLessThan(0);
+  });
+});
+
 describe('予定の見込み', () => {
   /** 並べた順に時間が積み上がり、歩いたあとの間合いで当たるかを調べることを確かめる */
   it('歩いて近づいてからの攻撃が、いつ当たるかを答える', () => {

@@ -144,6 +144,11 @@ button {
   color: #14161f;
 }
 
+.hud__turn--replay {
+  background: var(--cpu);
+  color: #14161f;
+}
+
 .hud__distance {
   font-variant-numeric: tabular-nums;
 }
