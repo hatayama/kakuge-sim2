@@ -17,6 +17,9 @@ export interface FighterLook {
   readonly steel: string;
 }
 
+/** 予定どおりに動いた場合の、これからの自分の姿 */
+export const GHOST_LOOK: FighterLook = { body: '#8fbdf2', limb: '#8fbdf2', skin: '#b5d3f7', accent: '#5aa9ff', steel: '#d5e6fb' };
+
 /** 行動を隠している間の姿。体の色も消して、手がかりを残さない */
 export const SILHOUETTE_LOOK: FighterLook = { body: '#2b3047', limb: '#2b3047', skin: '#343a55', accent: '#4a5175', steel: '#4a5175' };
 

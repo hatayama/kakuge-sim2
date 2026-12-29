@@ -3,14 +3,19 @@ import type {
   ActionKind,
   BattleEvent,
   BattleObservation,
+  Choice,
   FighterId,
   HiddenSegment,
   HitEvent,
   InterruptedAction,
   Outcome,
   TimelineSegment,
+  Travel,
 } from '../battle/index.ts';
 import type { Reveal, Whiff } from '../match/index.ts';
+
+/** 0.1m刻みで表示すると、0.0mになってしまう距離 */
+const SMALLEST_SHOWN_DISTANCE: number = 5;
 
 /** 起きたことを、プレイヤーから見た一言にする。伝えることがなければnull */
 export function narrateEvents(events: readonly BattleEvent[], player: FighterId): string | null {
@@ -74,6 +79,33 @@ function toMeters(centimeters: number): string {
 /** 技ごとに決まった長さが終わり、動けるようになったこと */
 export function describeFreed(finished: Exclude<TimelineSegment, HiddenSegment>): string {
   return `${nameOf(finished)}${finished.endFrame - finished.startFrame}F終わり：動ける`;
+}
+
+/** 舞台の行き先に添える2行。続けている途中の歩きは、残りの距離で言う */
+export function describeTravel(kind: ActionKind, travel: Travel, isRunning: boolean): readonly [string, string] {
+  const gap: string = toMeters(Math.abs(travel.opponentPosition - travel.to));
+  const distance: string = isBlocked(travel) ? '動けない' : `${isRunning ? 'あと' : ''}${distanceOf(travel)}`;
+  return [`${labelOf(kind)} ${distance}`, travel.isBehind ? `相手の背後${gap}` : `相手まで${gap}`];
+}
+
+/** ボタンに出す、短い行き先 */
+export function summarizeTravel(choice: Choice, travel: Travel): string {
+  if (isBlocked(travel)) {
+    return '動けない';
+  }
+  if ('frames' in choice) {
+    return `${choice.frames}Fで${distanceOf(travel)}`;
+  }
+  return `${distanceOf(travel)}${travel.isBehind ? '背後へ' : ''}`;
+}
+
+/** 壁や相手の体に当たって、表示できるほどは動かないか */
+function isBlocked({ from, to }: Travel): boolean {
+  return Math.abs(to - from) < SMALLEST_SHOWN_DISTANCE;
+}
+
+function distanceOf({ from, to, isEstimate }: Travel): string {
+  return `${isEstimate ? '約' : ''}${toMeters(Math.abs(to - from))}`;
 }
 
 /** 今どちらの番で、相手がどんな状態かを説明する */

@@ -14,6 +14,7 @@ import type {
   RunningMovement,
   TechniqueKind,
   TimelineSegment,
+  Travel,
 } from './index.ts';
 
 interface LandedHit {
@@ -661,7 +662,7 @@ describe('予定を悟られない', () => {
   ])('25F時点では、%sを見分けられない', (_name: string, one: Script, other: Script) => {
     const oneBattle: Battle = battleAfter(one, 25);
     const otherBattle: Battle = battleAfter(other, 25);
-    const plan: readonly Choice[] = [forward(10), { action: 'large' }];
+    const plan: readonly Choice[] = [forward(10), { action: 'large' }, { action: 'rollForward' }];
     expect(oneBattle.observe('p1')).toEqual(otherBattle.observe('p1'));
     expect(oneBattle.forecast('p1', plan)).toEqual(otherBattle.forecast('p1', plan));
   });
@@ -696,6 +697,80 @@ describe('立ち位置の記録', () => {
     expect(opponent.path).toHaveLength(frame + 1);
     expect(opponent.path[2]?.position).toBeCloseTo(45);
     expect(opponent.path[12]?.position).toBeLessThan(0);
+  });
+});
+
+describe('行き先の見込み', () => {
+  function travelOf(battle: Battle, ...plan: readonly Choice[]): Travel | null {
+    return battle.forecast('p1', plan).at(-1)?.travel ?? null;
+  }
+
+  /** 壁や相手の体で止まるぶんも含めて、着く場所が分かることを確かめる */
+  it.each<[string, number, Choice, Partial<Travel>]>([
+    ['後転は1.6m下がる', 200, { action: 'rollBack' }, { from: -100, to: -260, opponentPosition: 100, isBehind: false }],
+    ['前転は相手の背後0.8mに着く', 200, { action: 'rollForward' }, { from: -100, to: 180, opponentPosition: 100, isBehind: true }],
+    ['遠すぎる前転は、相手の手前に着く', 600, { action: 'rollForward' }, { from: -300, to: 100, isBehind: false }],
+    ['後退は歩いたぶんだけ下がる', 200, back(20), { from: -100, to: -180 }],
+    ['壁ぎわの後転は、壁で止まる', 900, { action: 'rollBack' }, { from: -450, to: -500 }],
+    ['前進は、相手の体で止まる', 80, forward(30), { from: -40, to: -10, isBehind: false }],
+  ])('%s', (_name: string, distance: number, choice: Choice, expected: Partial<Travel>) => {
+    expect(travelOf(battleAt(distance), choice)).toMatchObject(expected);
+  });
+
+  /** 前の予定で動いた先から始まることを確かめる */
+  it('並べた予定は、前の行き先から続く', () => {
+    expect(travelOf(battleAt(300), back(10), { action: 'rollBack' })).toMatchObject({ from: -190, to: -350 });
+  });
+
+  /** 動かない技に行き先を出すと、動くように見えてしまう */
+  it.each<Choice>([wait(20), { action: 'small' }, { action: 'spotDodge' }])('その場から動かない$actionには、行き先がない', (choice: Choice) => {
+    expect(travelOf(battleAt(200), choice)).toBeNull();
+  });
+
+  /** 前転の距離は相手しだいなので、相手が動けないと分かっている間だけ言い切ることを確かめる */
+  it('相手が大攻撃の隙で動けない間の前転だけ、行き先を言い切る', () => {
+    const battle: Battle = battleAt(230);
+    playUntil(battle, [wait(20)], ['large'], 23);
+    expect(travelOf(battle, { action: 'rollForward' })?.isEstimate).toBe(false);
+    expect(travelOf(battle, wait(40), { action: 'rollForward' })?.isEstimate).toBe(true);
+    expect(travelOf(battleAt(200), { action: 'rollForward' })?.isEstimate).toBe(true);
+  });
+
+  /** 言い切った行き先を信じて次の手を決めても、裏切られないことを確かめる */
+  it('言い切った前転は、相手が何をしても予定の場所に着く', () => {
+    const random: () => number = randomFrom(11);
+    let certainCount: number = 0;
+    for (let round: number = 0; round < 1500; round++) {
+      const battle: Battle = battleAt(60 + random() * 400);
+      const plans: Record<FighterId, Plan[number][]> = {
+        p1: [randomStep(random)],
+        p2: [randomStep(random), randomStep(random), randomStep(random), randomStep(random)],
+      };
+      while (!battle.awaiting().includes('p1') || plans.p1.length > 0) {
+        playPlans(battle, plans, 1);
+      }
+      const travel: Travel | null = travelOf(battle, { action: 'rollForward' });
+      if (travel === null || travel.isEstimate) {
+        continue;
+      }
+      certainCount++;
+      plans.p1.push('rollForward');
+      // 転がり終えた次のフレームに、相手との重なりが解けて場所が決まる
+      playPlans(battle, plans, 23);
+      const { self, opponent }: BattleObservation = battle.observe('p1');
+      expect(self.position).toBeCloseTo(travel.to);
+      expect(self.position > opponent.position).toBe(travel.to > travel.opponentPosition);
+    }
+    expect(certainCount).toBeGreaterThan(10);
+  });
+
+  /** 途中の歩きも、長さを変えればどこで止まるかが分かることを確かめる */
+  it('続けている途中の歩きは、残りでどこまで行くかを答える', () => {
+    const battle: Battle = battleAt(300);
+    playUntil(battle, [back(30)], [], 10);
+    expect(battle.forecastRunning('p1', 30)).toMatchObject({ from: -190, to: -270 });
+    expect(battle.forecastRunning('p1', 15)).toMatchObject({ from: -190, to: -210 });
+    expect(battleAt(300).forecastRunning('p1', 15)).toBeNull();
   });
 });
 

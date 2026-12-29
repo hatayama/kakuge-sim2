@@ -120,10 +120,17 @@ describe('予定を組む', () => {
   /** ボタンに出す見込みが、置いた歩きを踏まえていることを確かめる */
   it('最後に足した場合の見込みは、それまでの予定を踏まえる', () => {
     const match: Match = matchWith(ALWAYS_WAIT, 'forward');
-    expect(match.forecastAdding('large')?.hitFrame).toBeNull();
+    expect(match.forecastAdding('large')?.attack?.hitFrame).toBeNull();
+    expect(match.forecastAdding('rollBack')?.travel).toMatchObject({ from: -120, to: -280 });
     match.resize(0, 25);
-    expect(match.forecastAdding('large')?.hitFrame).toBe(28 + 18);
-    expect(match.forecastAdding('wait')).toBeNull();
+    expect(match.forecastAdding('large')?.attack?.hitFrame).toBe(28 + 18);
+    expect(match.forecastAdding('wait')?.attack).toBeNull();
+  });
+
+  /** 舞台に出す行き先が、どの予定のものか取り違えないことを確かめる */
+  it('行き先は、予定と同じ順に並ぶ', () => {
+    const match: Match = matchWith(ALWAYS_WAIT, 'back', 'small', 'rollBack');
+    expect(match.travels()).toMatchObject([{ from: -160, to: -200 }, null, { from: -200, to: -360 }]);
   });
 });
 

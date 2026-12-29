@@ -1,8 +1,8 @@
 import { REACTION_FRAMES, STAGE_HALF_WIDTH, actionSpecOf, phaseAt } from '../battle/index.ts';
-import type { AttackSpec, BattleObservation, FighterObservation, ForecastStep, TimelineSegment } from '../battle/index.ts';
+import type { AttackSpec, BattleObservation, FighterObservation, ForecastStep, TimelineSegment, Travel } from '../battle/index.ts';
 import { CanvasSurface } from './canvas-surface.ts';
 import { describeFreed } from './narration.ts';
-import { SILHOUETTE_LOOK, paintBladeTrail, paintFighter } from './fighter-painter.ts';
+import { GHOST_LOOK, SILHOUETTE_LOOK, paintBladeTrail, paintFighter } from './fighter-painter.ts';
 import type { FighterLook } from './fighter-painter.ts';
 import { Puppet } from './puppet.ts';
 import { DOWN, STANCE, VICTORY, poseOfAction, poseOfStun } from './poses.ts';
@@ -23,8 +23,18 @@ const SHAKE_DURATION_MS: number = 260;
 const TRAIL_FRAMES: number = 3;
 const TRAIL_SAMPLES: number = 10;
 const SPARK_DURATION_MS: number = 320;
+/** 行き先を画面の端から離しておく幅と、行き先のために引いて映す上限（メートル） */
+const DESTINATION_MARGIN: number = 0.7;
+const MAX_PLAN_SPAN: number = 13;
+/** 行き先の矢印を引く高さと、説明を置く高さ（メートル） */
+const ARROW_HEIGHT: number = 0.12;
+const CAPTION_HEIGHT: number = 0.8;
+const CAPTION_LINE_HEIGHT: number = 15;
+/** 歩幅より短い移動には、矢印を描いても点にしか見えない */
+const MIN_ARROW_LENGTH: number = 12;
 const TAG_HEIGHT: number = 18;
 const TAG_GAP: number = 4;
+const CAPTION_GAP: number = 14;
 const FREED_COLOR: string = '#23784a';
 /** 上の体力や番の表示が占める高さ。低い画面では1段に詰めて表示している */
 const HUD_BOTTOM: number = 74;
@@ -52,13 +62,21 @@ interface Camera {
   readonly floorY: number;
 }
 
+/** 予定した移動の行き先 */
+export interface Destination {
+  readonly travel: Travel;
+  /** 添える説明。選んでいない予定ならnull */
+  readonly caption: readonly [string, string] | null;
+}
+
 export interface StageFrame {
   readonly observation: BattleObservation;
   /** 描画用の時刻（フレーム）。小数を含む */
   readonly time: number;
-  /** 選ぼうとしている行動。リーチを床に示す */
-  /** 予定の中で最初に出す攻撃。なければnull */
+  /** 予定の中で最初に出す攻撃。届く長さを床に示す。なければnull */
   readonly plannedAttack: ForecastStep | null;
+  /** 予定どおりに動いた場合の行き先。動く順に並ぶ */
+  readonly destinations: readonly Destination[];
   readonly now: number;
   /** 相手だけを過去の時刻で見せるときの、その時刻。ふだんはtimeと同じ */
   readonly opponentTime: number;
@@ -99,24 +117,33 @@ export class StageView {
     this.#cpu.update(observation.opponent, observation.distance, frame.opponentTime, follow);
 
     this.#surface.beginFrame();
-    const camera: Camera = this.#updateCamera(this.#player.x, this.#cpu.x, follow * 0.5);
+    const camera: Camera = this.#updateCamera(frame.destinations, follow * 0.5);
     const context: CanvasRenderingContext2D = this.#surface.context;
     context.save();
     this.#shake(context, frame.now);
     this.#drawBackdrop(context, camera);
     this.#drawFloor(context, camera);
     this.#drawReach(context, camera, frame);
+    this.#drawGhosts(context, camera, frame.destinations);
     this.#drawFighter(context, camera, observation.opponent, this.#cpu, CPU_LOOK, frame, frame.opponentTime);
     this.#drawFighter(context, camera, observation.self, this.#player, PLAYER_LOOK, frame, frame.time);
     this.#drawRemainingTags(context, camera, frame);
+    this.#drawDestinationCaptions(context, camera, frame.destinations);
     this.#drawSparks(context, camera, frame.now);
     context.restore();
   }
 
-  #updateCamera(playerX: number, cpuX: number, rate: number): Camera {
-    const desiredSpan: number = Math.min(9.5, Math.max(4.6, Math.abs(cpuX - playerX) + 3.2));
+  /** 2人を真ん中に映し、行き先がはみ出すときだけ引いて映す */
+  #updateCamera(destinations: readonly Destination[], rate: number): Camera {
+    const [playerX, cpuX]: readonly [number, number] = [this.#player.x, this.#cpu.x];
+    const center: number = (playerX + cpuX) / 2;
+    const span: number = Math.min(9.5, Math.max(4.6, Math.abs(cpuX - playerX) + 3.2));
+    const planSpans: readonly number[] = destinations.map(
+      ({ travel }: Destination): number => (Math.abs(travel.to / CENTIMETERS_PER_METER - center) + DESTINATION_MARGIN) * 2,
+    );
+    const desiredSpan: number = Math.max(span, Math.min(MAX_PLAN_SPAN, Math.max(0, ...planSpans)));
     this.#span += (desiredSpan - this.#span) * rate;
-    this.#cameraX += ((playerX + cpuX) / 2 - this.#cameraX) * rate;
+    this.#cameraX += (center - this.#cameraX) * rate;
     const { width, height }: CanvasSurface = this.#surface;
     const floorY: number = height * 0.84;
     const headroom: number = Math.min(MAX_HEADROOM, height * 0.22);
@@ -202,6 +229,69 @@ export class StageView {
     const length: number = (reach / CENTIMETERS_PER_METER) * camera.scale * direction;
     context.fillStyle = plannedAttack.attack?.hitFrame !== null ? BAND_COLORS.active : '#6b6f88';
     context.fillRect(Math.min(startX, startX + length), camera.floorY + 16, Math.abs(length), 6);
+  }
+
+  /** 予定どおりに動いた自分の姿を、行き先に薄く立たせる */
+  #drawGhosts(context: CanvasRenderingContext2D, camera: Camera, destinations: readonly Destination[]): void {
+    for (const { travel, caption } of destinations) {
+      const x: number = this.#toScreenX(camera, travel.to / CENTIMETERS_PER_METER);
+      context.save();
+      context.globalAlpha = caption === null ? 0.35 : 0.55;
+      this.#drawArrow(context, camera, travel, x);
+      context.translate(x, camera.floorY);
+      context.scale(camera.scale * (travel.opponentPosition >= travel.to ? 1 : -1), -camera.scale);
+      paintFighter(context, STANCE, GHOST_LOOK);
+      context.restore();
+    }
+  }
+
+  /** 相手の出方で行き先が変わりうる移動は、点線にする */
+  #drawArrow(context: CanvasRenderingContext2D, camera: Camera, travel: Travel, endX: number): void {
+    const startX: number = this.#toScreenX(camera, travel.from / CENTIMETERS_PER_METER);
+    if (Math.abs(endX - startX) < MIN_ARROW_LENGTH) {
+      return;
+    }
+    const direction: number = Math.sign(endX - startX);
+    const y: number = camera.floorY - ARROW_HEIGHT * camera.scale;
+    context.strokeStyle = PLAYER_COLOR;
+    context.fillStyle = PLAYER_COLOR;
+    context.lineWidth = 4;
+    context.setLineDash(travel.isEstimate ? [8, 6] : []);
+    context.beginPath();
+    context.moveTo(startX, y);
+    context.lineTo(endX - direction * 9, y);
+    context.stroke();
+    context.setLineDash([]);
+    context.beginPath();
+    context.moveTo(endX, y);
+    context.lineTo(endX - direction * 11, y - 7);
+    context.lineTo(endX - direction * 11, y + 7);
+    context.fill();
+  }
+
+  /** 2人の体に被らないように、説明は行き先の、進む向きの先に置く */
+  #drawDestinationCaptions(context: CanvasRenderingContext2D, camera: Camera, destinations: readonly Destination[]): void {
+    context.font = `700 12px ${FONT_FAMILY}`;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    for (const { travel, caption } of destinations) {
+      if (caption === null) {
+        continue;
+      }
+      const width: number = Math.max(...caption.map((line: string): number => context.measureText(line).width)) + 14;
+      const direction: number = travel.to >= travel.from ? 1 : -1;
+      const besideGhost: number = this.#toScreenX(camera, travel.to / CENTIMETERS_PER_METER) + direction * (width / 2 + CAPTION_GAP);
+      const x: number = Math.min(this.#surface.width - width / 2 - TAG_GAP, Math.max(width / 2 + TAG_GAP, besideGhost));
+      const y: number = camera.floorY - CAPTION_HEIGHT * camera.scale;
+      context.fillStyle = 'rgb(18 20 28 / 88%)';
+      context.beginPath();
+      context.roundRect(x - width / 2, y - CAPTION_LINE_HEIGHT - 3, width, CAPTION_LINE_HEIGHT * 2 + 6, 6);
+      context.fill();
+      context.fillStyle = PLAYER_COLOR;
+      context.fillText(caption[0], x, y - CAPTION_LINE_HEIGHT / 2);
+      context.fillStyle = '#ffffff';
+      context.fillText(caption[1], x, y + CAPTION_LINE_HEIGHT / 2);
+    }
   }
 
   #drawFighter(

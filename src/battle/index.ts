@@ -9,7 +9,7 @@ export type {
   TimelineSegment,
 } from './battle.ts';
 export type { BattleEvent, FighterId, HitEvent, InterruptedAction, Outcome } from './arena.ts';
-export type { AttackForecast, ForecastStep } from './forecast.ts';
+export type { AttackForecast, ForecastStep, Travel } from './forecast.ts';
 export {
   DEFAULT_HP,
   MAX_MOVEMENT_FRAMES,

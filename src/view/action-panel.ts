@@ -1,11 +1,14 @@
 import { MOVEMENT_RECOVERY, actionSpecOf } from '../battle/index.ts';
-import type { ActionKind, ActionSpec, AttackForecast } from '../battle/index.ts';
+import type { ActionKind, ActionSpec, AttackForecast, ForecastStep } from '../battle/index.ts';
 import { createElement } from './dom.ts';
+import { summarizeTravel } from './narration.ts';
 
 interface ActionButton {
   readonly kind: ActionKind;
   readonly element: HTMLButtonElement;
   readonly badge: HTMLElement;
+  /** 押すとどこまで動くか。その場から動かない行動では、置かない */
+  readonly travel: HTMLElement | null;
 }
 
 export interface ActionPanelHandlers {
@@ -14,6 +17,8 @@ export interface ActionPanelHandlers {
 
 const MOVEMENTS: readonly ActionKind[] = ['back', 'wait', 'forward'];
 const TECHNIQUES: readonly ActionKind[] = ['small', 'large', 'spotDodge', 'rollForward', 'rollBack'];
+
+const TRAVELING_ACTIONS: readonly ActionKind[] = ['back', 'forward', 'rollForward', 'rollBack'];
 
 /** 予定に足す8つの行動ボタン。数字キーの1〜8でも足せる */
 export class ActionPanel {
@@ -34,16 +39,20 @@ export class ActionPanel {
     window.addEventListener('keydown', (event: KeyboardEvent): void => this.#addByKey(event));
   }
 
-  /** forecastOfは、予定の最後に足した場合の見込みを返す。攻撃でなければnull */
-  update(isEnabled: boolean, forecastOf: (kind: ActionKind) => AttackForecast | null): void {
+  /** forecastOfは、予定の最後に足した場合の見込みを返す */
+  update(isEnabled: boolean, forecastOf: (kind: ActionKind) => ForecastStep | null): void {
     this.#isEnabled = isEnabled;
-    for (const { kind, element, badge } of this.#buttons) {
+    for (const { kind, element, badge, travel } of this.#buttons) {
       element.setAttribute('aria-disabled', String(!isEnabled));
-      const forecast: AttackForecast | null = isEnabled ? forecastOf(kind) : null;
+      const step: ForecastStep | null = isEnabled ? forecastOf(kind) : null;
+      const forecast: AttackForecast | null = step?.attack ?? null;
       const isShort: boolean = forecast !== null && forecast.hitFrame === null;
       element.classList.toggle('action--sure', forecast?.isSure ?? false);
       element.classList.toggle('action--risky', !isShort && (forecast?.isRisky ?? false));
       badge.textContent = forecast === null ? '' : badgeOf(forecast);
+      if (travel !== null) {
+        travel.textContent = step === null || step.travel === null ? '' : summarizeTravel(step.choice, step.travel);
+      }
     }
   }
 
@@ -52,14 +61,16 @@ export class ActionPanel {
     const element: HTMLButtonElement = createElement('button', `action action--${kind}`);
     const badge: HTMLElement = createElement('span', 'action__badge');
     element.type = 'button';
+    const travel: HTMLElement | null = TRAVELING_ACTIONS.includes(kind) ? createElement('span', 'action__travel') : null;
     element.append(
       createElement('kbd', 'action__key', String(key)),
       createElement('span', 'action__name', spec.label),
+      ...(travel === null ? [] : [travel]),
       createElement('span', 'action__detail', describe(spec)),
       badge,
     );
     element.addEventListener('click', (): void => this.#add(kind));
-    return { kind, element, badge };
+    return { kind, element, badge, travel };
   }
 
   #addByKey(event: KeyboardEvent): void {

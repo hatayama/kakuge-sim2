@@ -1,4 +1,4 @@
-import type { ActionKind, AttackKind, BattleEvent, BattleObservation, ForecastStep, HitEvent } from '../battle/index.ts';
+import type { ActionKind, AttackKind, BattleEvent, BattleObservation, ForecastStep, HitEvent, Travel } from '../battle/index.ts';
 import { Match, PLAYER, sceneOf } from '../match/index.ts';
 import type { MatchUpdate, PlanItem, Reveal } from '../match/index.ts';
 import { ActionPanel } from './action-panel.ts';
@@ -7,10 +7,11 @@ import { createHelpDialog } from './help-dialog.ts';
 import { explainSufferedHit } from './hit-explanation.ts';
 import type { ClashFocus, HitExplanation } from './hit-explanation.ts';
 import { Hud } from './hud.ts';
-import { describeOutcome, narrateEvents, narrateReveal, narrateWhiff } from './narration.ts';
+import { describeOutcome, describeTravel, narrateEvents, narrateReveal, narrateWhiff } from './narration.ts';
 import { PlanBar } from './plan-bar.ts';
 import type { PlanView } from './plan-layout.ts';
 import { StageView } from './stage-view.ts';
+import type { Destination } from './stage-view.ts';
 import { BAND_COLORS, BAND_LABELS } from './theme.ts';
 import type { BandKind } from './theme.ts';
 import { TimelineView } from './timeline-view.ts';
@@ -298,13 +299,27 @@ class Game {
       canMoveLater: this.#canSwap(1),
       canRun: isPlanning && this.#match.canRun,
     });
-    this.#stage.draw({ observation, time, opponentTime, plannedAttack, now, deltaSeconds });
+    this.#stage.draw({
+      observation, time, opponentTime, plannedAttack, destinations: isPlanning ? this.#destinations() : [], now, deltaSeconds,
+    });
     this.#timeline.draw({
       observation, time, plan, focus: this.#lessonFocus, replayedUntil: replay?.cursor ?? null, deltaSeconds,
     });
     this.#hud.update({ observation, isPlayerTurn: this.#match.isPlayerTurn, stopCaption: this.#stopCaption(now), now });
     this.#hud.setLessonDismissible(now >= this.#frozenUntil);
     this.#showResult(observation, now);
+  }
+
+  #destinations(): readonly Destination[] {
+    const plan: readonly PlanItem[] = this.#match.plan;
+    return this.#match.travels().flatMap((travel: Travel | null, index: number): readonly Destination[] => {
+      const item: PlanItem | undefined = plan[index];
+      if (travel === null || item === undefined) {
+        return [];
+      }
+      const isSelected: boolean = index === this.#selected;
+      return [{ travel, caption: isSelected ? describeTravel(item.choice.action, travel, item.elapsed !== null) : null }];
+    });
   }
 
   #stopCaption(now: number): string | null {

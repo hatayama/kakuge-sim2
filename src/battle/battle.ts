@@ -2,8 +2,8 @@ import { Arena, FIGHTER_IDS, opponentOf } from './arena.ts';
 import type { BattleEvent, FighterId, Outcome } from './arena.ts';
 import { Fighter } from './fighter.ts';
 import type { ActionSegment, Direction, RunningMovement, Stance, StunSegment, TurnSegment } from './fighter.ts';
-import { foresee } from './forecast.ts';
-import type { ForecastStep } from './forecast.ts';
+import { foresee, foreseeRunning } from './forecast.ts';
+import type { ForecastStep, Travel } from './forecast.ts';
 import { glimpseOf } from './glimpse.ts';
 import type { Glimpse } from './glimpse.ts';
 import {
@@ -141,12 +141,23 @@ export class Battle {
    */
   forecast(id: FighterId, plan: readonly Choice[], runningFrames: number | null = null): readonly ForecastStep[] {
     const opponentId: FighterId = opponentOf(id);
-    const isHidden: boolean = this.#isNowHidden(opponentId);
-    const arena: Arena = this.#arena.imagine(id, isHidden ? this.#lastSeenStanceOf(opponentId) : null);
+    const hiddenOpening: Opening | null = this.#isNowHidden(opponentId) ? this.#hiddenOpeningOf(opponentId) : null;
+    return foresee(this.#imagine(id, runningFrames), id, plan, hiddenOpening);
+  }
+
+  /** 続けている途中の歩きをrunningFramesの長さにした場合に、このあとどこまで行くか。歩いていなければnull */
+  forecastRunning(id: FighterId, runningFrames: number): Travel | null {
+    return this.#runningMovementOf(id) === null ? null : foreseeRunning(this.#imagine(id, runningFrames), id);
+  }
+
+  /** idの側から見えている情報だけで作った、試すための写し */
+  #imagine(id: FighterId, runningFrames: number | null): Arena {
+    const opponentId: FighterId = opponentOf(id);
+    const arena: Arena = this.#arena.imagine(id, this.#isNowHidden(opponentId) ? this.#lastSeenStanceOf(opponentId) : null);
     if (runningFrames !== null) {
       arena.fighter(id).resizeMovement(runningFrames, arena.frame);
     }
-    return foresee(arena, id, plan, isHidden ? this.#hiddenOpeningOf(opponentId) : null);
+    return arena;
   }
 
   #runningMovementOf(id: FighterId): RunningMovement | null {

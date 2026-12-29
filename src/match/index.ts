@@ -1,7 +1,6 @@
 import { Battle, MAX_MOVEMENT_FRAMES, isAttack, isMovement, isMovementKind } from '../battle/index.ts';
 import type {
   ActionKind,
-  AttackForecast,
   BattleEvent,
   BattleObservation,
   Choice,
@@ -10,6 +9,7 @@ import type {
   MovementChoice,
   RunningMovement,
   TimelineSegment,
+  Travel,
 } from '../battle/index.ts';
 import { chooseCpuAction, shouldCpuCutShort } from '../cpu/index.ts';
 import { countSighted, revealBetween, whiffOf } from './reveal.ts';
@@ -114,10 +114,17 @@ export class Match {
     return this.#battle.forecast(PLAYER, this.#queue, this.#effectiveRunningFrames());
   }
 
-  /** 予定の最後にactionを足した場合の見込み。攻撃でなければnull */
-  forecastAdding(action: ActionKind): AttackForecast | null {
+  /** planと同じ順に並んだ行き先。その場から動かないものはnull */
+  travels(): readonly (Travel | null)[] {
+    const queued: readonly (Travel | null)[] = this.forecast().map(({ travel }: ForecastStep): Travel | null => travel);
+    const runningFrames: number | null = this.#effectiveRunningFrames();
+    return runningFrames === null ? queued : [this.#battle.forecastRunning(PLAYER, runningFrames), ...queued];
+  }
+
+  /** 予定の最後にactionを足した場合の、その行動の見込み */
+  forecastAdding(action: ActionKind): ForecastStep | null {
     const plan: readonly Choice[] = [...this.#queue, defaultChoiceOf(action)];
-    return this.#battle.forecast(PLAYER, plan, this.#effectiveRunningFrames()).at(-1)?.attack ?? null;
+    return this.#battle.forecast(PLAYER, plan, this.#effectiveRunningFrames()).at(-1) ?? null;
   }
 
   /** 予定の最後に足す */

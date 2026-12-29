@@ -1,10 +1,13 @@
 import { opponentOf } from './arena.ts';
 import type { Arena, BattleEvent, FighterId } from './arena.ts';
 import type { Fighter } from './fighter.ts';
-import { MAX_MOVEMENT_FRAMES, attackSpecOf, isAttack, totalFramesOf } from './moves.ts';
-import type { AttackKind, Choice } from './moves.ts';
+import { MAX_MOVEMENT_FRAMES, ROLL_FRAMES, attackSpecOf, isAttack, totalFramesOf } from './moves.ts';
+import type { ActionKind, AttackKind, Choice } from './moves.ts';
 import { canBeHitBetween } from './risk.ts';
 import type { Opening } from './risk.ts';
+
+/** 立ち位置が変わる行動 */
+const TRAVELING_ACTIONS: readonly ActionKind[] = ['forward', 'back', 'rollForward', 'rollBack'];
 
 /** 攻撃を予定どおりに出したときの見込み */
 export interface AttackForecast {
@@ -16,6 +19,18 @@ export interface AttackForecast {
   readonly isRisky: boolean;
 }
 
+/** 歩き・前転・後転で、どこからどこまで動くか。相手は、見えている動きのあと止まったままとする */
+export interface Travel {
+  readonly from: number;
+  readonly to: number;
+  /** 着いたときの相手の立ち位置 */
+  readonly opponentPosition: number;
+  /** 前転で相手とすれ違い、背後に着くか */
+  readonly isBehind: boolean;
+  /** 動く距離が、相手の出方で変わりうるか。前転は、始めたときの相手との距離だけ転がる */
+  readonly isEstimate: boolean;
+}
+
 export interface ForecastStep {
   readonly choice: Choice;
   readonly startFrame: number;
@@ -24,6 +39,8 @@ export interface ForecastStep {
   readonly position: number;
   /** 攻撃でないか、先の攻撃が当たって予定が変わるはずならnull */
   readonly attack: AttackForecast | null;
+  /** その場から動かない行動ならnull */
+  readonly travel: Travel | null;
 }
 
 /**
@@ -39,6 +56,11 @@ export function foresee(
 ): readonly ForecastStep[] {
   const rehearsal: Rehearsal = new Rehearsal(arena, id, hiddenOpening);
   return plan.map((choice: Choice): ForecastStep => rehearsal.perform(choice));
+}
+
+/** 続けている途中の歩きで、このあとどこまで行くか。歩いていなければnull。arenaの扱いはforeseeと同じ */
+export function foreseeRunning(arena: Arena, id: FighterId): Travel | null {
+  return new Rehearsal(arena, id, null).finishRunning();
 }
 
 interface Strike {
@@ -68,19 +90,56 @@ class Rehearsal {
     const hadStruck: boolean = this.#strike !== null;
     const startFrame: number = this.#arena.frame;
     const position: number = self.position;
+    const side: number = this.#sideOfOpponent();
     this.#arena.begin(this.#id, choice);
     const endFrame: number = startFrame + totalFramesOf(choice);
     while (this.#arena.frame < endFrame) {
       this.#step();
     }
     const canForesee: boolean = isAttack(choice.action) && !hadStruck;
+    const isRollForward: boolean = choice.action === 'rollForward';
+    const isBehind: boolean = isRollForward && this.#sideOfOpponent() !== side;
+    // 転がり終えた次のフレームに、相手と重なっていれば押し出されて、着く場所が決まる
+    const settledFrame: number = startFrame + ROLL_FRAMES.last + 1;
+    const isEstimate: boolean = isRollForward && this.#opening !== null && this.#opening.frame < settledFrame;
     return {
       choice,
       startFrame,
       endFrame,
       position,
       attack: canForesee ? this.#describeAttack(choice.action as AttackKind, startFrame, position) : null,
+      travel: this.#describeTravel(choice.action, position, isBehind, isEstimate),
     };
+  }
+
+  finishRunning(): Travel | null {
+    const self: Fighter = this.#arena.fighter(this.#id);
+    const action: ActionKind | undefined = self.runningMovementAt(this.#arena.frame)?.action;
+    if (action === undefined) {
+      return null;
+    }
+    const from: number = self.position;
+    while (self.current !== null) {
+      this.#step();
+    }
+    return this.#describeTravel(action, from, false, false);
+  }
+
+  #describeTravel(action: ActionKind, from: number, isBehind: boolean, isEstimate: boolean): Travel | null {
+    if (!TRAVELING_ACTIONS.includes(action)) {
+      return null;
+    }
+    const to: number = this.#arena.fighter(this.#id).position;
+    return { from, to, opponentPosition: this.#opponentPosition(), isBehind, isEstimate };
+  }
+
+  #opponentPosition(): number {
+    return this.#arena.fighter(opponentOf(this.#id)).position;
+  }
+
+  /** 自分から見て、相手がどちら側にいるか */
+  #sideOfOpponent(): number {
+    return Math.sign(this.#opponentPosition() - this.#arena.fighter(this.#id).position);
   }
 
   #describeAttack(move: AttackKind, startFrame: number, position: number): AttackForecast {
