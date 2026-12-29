@@ -379,7 +379,7 @@ button {
 }
 
 /* スマホ：ページをスクロールせずに、8つのボタンすべてへ指が届くようにする */
-@media (max-width: 860px) {
+@media (max-width: 860px), (max-height: 480px) and (orientation: landscape) {
   #app {
     grid-template-rows: minmax(0, 1fr) auto auto;
     min-height: 0;
@@ -472,11 +472,29 @@ button {
   }
 }
 
-/* 横向きのスマホ：高さが足りないので、ボタンを1列に並べて対戦画面を残す */
+/*
+ * 横向きのスマホ：両手で持って遊ぶ本命の配置。
+ * 左の親指で移動、右の親指で技を押し、手の届かない中央にタイムラインを置く。
+ */
 @media (max-height: 480px) and (orientation: landscape) {
   #app {
-    grid-template-rows: minmax(0, 1fr) auto auto;
-    min-height: 0;
+    --edge-left: max(8px, env(safe-area-inset-left));
+    --edge-right: max(8px, env(safe-area-inset-right));
+    --edge-bottom: max(6px, env(safe-area-inset-bottom));
+    grid-template:
+      'stage stage stage' minmax(0, 1fr)
+      'movement timeline technique' auto
+      / auto minmax(0, 1fr) auto;
+    background: var(--panel);
+  }
+
+  .stage {
+    grid-area: stage;
+    border-bottom: 2px solid var(--line);
+  }
+
+  .hud {
+    inset: 8px var(--edge-right) auto var(--edge-left);
   }
 
   .hud__center {
@@ -497,13 +515,12 @@ button {
   }
 
   .tools {
-    top: auto;
-    bottom: 2px;
+    right: var(--edge-right);
+    bottom: 3px;
   }
 
   .tools__button {
     padding: 2px 8px;
-    font-size: 11px;
   }
 
   .legend {
@@ -511,33 +528,109 @@ button {
   }
 
   .timeline {
-    padding-top: 2px;
+    grid-area: timeline;
+    position: relative;
+    border-top: 0;
   }
 
   .timeline__canvas {
-    height: 76px;
+    position: absolute;
+    inset: 6px 8px var(--edge-bottom);
+    width: calc(100% - 16px);
+    height: calc(100% - 6px - var(--edge-bottom));
   }
 
   .panel {
-    grid-template-columns: repeat(8, 1fr);
-    padding: 5px 10px 6px;
-  }
-
-  .actions {
     display: contents;
   }
 
+  .actions {
+    display: grid;
+    gap: 5px;
+    padding: 6px 0 var(--edge-bottom);
+  }
+
+  .actions--movement {
+    grid-area: movement;
+    grid-template-columns: repeat(2, 82px);
+    padding-left: var(--edge-left);
+  }
+
+  .action--wait {
+    order: 1;
+    grid-column: span 2;
+  }
+
+  .actions--technique {
+    grid-area: technique;
+    grid-template-columns: repeat(6, 36px);
+    padding-right: var(--edge-right);
+  }
+
+  /* 右上に「届かない」「確定！」が出るので、文字を左に寄せて重なりを避ける */
+  .action--small,
+  .action--large {
+    grid-column: span 3;
+    justify-items: start;
+    text-align: left;
+  }
+
+  .action--spotDodge,
+  .action--rollForward,
+  .action--rollBack {
+    grid-column: span 2;
+  }
+
   .action {
-    min-height: 56px;
-    padding: 12px 2px 3px;
+    gap: 1px;
+    min-height: max(48px, 17dvh);
+    padding: 4px 2px 3px;
+  }
+
+  .actions--technique .action--small,
+  .actions--technique .action--large {
+    padding-left: 9px;
+  }
+
+  .action__badge {
+    top: 6px;
+    font-size: 9px;
   }
 
   .action__name {
     font-size: 14px;
+    line-height: 1.2;
+  }
+
+  .actions--technique .action--spotDodge .action__name {
+    font-size: 13px;
+  }
+
+  .action__detail {
+    line-height: 1.25;
   }
 }
 
-@media (max-width: 380px) {
+/* 横幅の狭い機種では、ボタンを詰めてタイムラインの幅を残す */
+@media (max-width: 680px) and (max-height: 480px) and (orientation: landscape) {
+  .actions--movement {
+    grid-template-columns: repeat(2, 60px);
+  }
+
+  .actions--technique {
+    grid-template-columns: repeat(6, 30px);
+  }
+
+  .action__detail {
+    font-size: 9px;
+  }
+
+  .actions--technique .action--spotDodge .action__name {
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 380px) and (orientation: portrait) {
   .action__name {
     font-size: 13px;
   }

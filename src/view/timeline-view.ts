@@ -9,10 +9,11 @@ const MIN_VISIBLE_FRAMES: number = 90;
 /** 10Fの帯に、行動の名前がぎりぎり入る幅 */
 const MIN_FRAME_WIDTH: number = 3.6;
 const NOW_RATIO: number = 0.45;
-const LANE_LABEL_WIDTH: number = 50;
+const LANE_LABEL_WIDTH: number = 46;
 const HEADER_HEIGHT: number = 20;
 const LANE_GAP: number = 6;
 const GRID_FRAMES: number = 10;
+const TITLE_MARGIN: number = 2;
 /** これより低い段では、行動の名前と区間の名前を2行に分けて書けない */
 const TWO_LINE_HEIGHT: number = 32;
 
@@ -151,11 +152,11 @@ export class TimelineView {
     context.font = `700 12px ${FONT_FAMILY}`;
     context.textAlign = 'left';
     context.textBaseline = 'alphabetic';
-    if (title === '' || context.measureText(title).width + 6 > width) {
+    if (title === '' || context.measureText(title).width + TITLE_MARGIN * 2 > width) {
       return false;
     }
     context.fillStyle = '#ffffff';
-    context.fillText(title, x + 4, lane.y + Math.min(15, lane.height - 7));
+    context.fillText(title, x + TITLE_MARGIN, lane.y + Math.min(15, lane.height - 7));
     return true;
   }
 
