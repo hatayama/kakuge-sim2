@@ -1,4 +1,4 @@
-import { actionSpecOf } from '../battle/index.ts';
+import { actionSpecOf, isMovementKind } from '../battle/index.ts';
 import type {
   ActionKind,
   BattleEvent,
@@ -30,22 +30,30 @@ export function narrateEvents(events: readonly BattleEvent[], player: FighterId)
     : `相手の${labelOf(evaded.move)}をかわした！`;
 }
 
+/** 相手の技が見えて止まったことを伝える */
+export function narrateSighting({ opponent }: BattleObservation): string | null {
+  const sighted: TimelineSegment | undefined = opponent.timeline.findLast(
+    (segment: TimelineSegment): boolean => segment.kind === 'action' && !isMovementKind(segment.action),
+  );
+  return sighted?.kind === 'action' ? `相手の${labelOf(sighted.action)}が見えた！` : null;
+}
+
 /** 今どちらの番で、相手がどんな状態かを説明する */
-export function describeTurn(observation: BattleObservation): string {
+export function describeTurn(observation: BattleObservation, isPlayerTurn: boolean): string {
   if (observation.outcome !== null) {
     return '決着';
   }
-  if (!observation.self.isChoosing) {
+  if (!isPlayerTurn) {
     return '進行中';
   }
-  if (observation.opponent.isChoosing) {
-    return '同時に選択';
+  if (observation.self.isChoosing && observation.opponent.isChoosing) {
+    return '予定を組もう：相手も同時に動く';
   }
   const current: TimelineSegment | undefined = observation.opponent.timeline.at(-1);
   if (current === undefined || current.kind === 'hidden') {
-    return 'あなたの番：相手の動きを読もう';
+    return '予定を組もう：相手の動きを読め';
   }
-  return `あなたの番：相手の${nameOf(current)}は残り${current.endFrame - observation.frame}F`;
+  return `予定を組もう：相手の${nameOf(current)}は残り${current.endFrame - observation.frame}F`;
 }
 
 function nameOf(segment: Exclude<TimelineSegment, HiddenSegment>): string {

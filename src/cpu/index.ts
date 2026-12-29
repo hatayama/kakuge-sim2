@@ -1,5 +1,5 @@
-import { actionSpecOf } from '../battle/index.ts';
-import type { ActionKind, ActionSegment, AttackKind, BattleObservation, TimelineSegment } from '../battle/index.ts';
+import { attackSpecOf, isMovementKind } from '../battle/index.ts';
+import type { ActionKind, ActionSegment, AttackKind, BattleObservation, Choice, TimelineSegment } from '../battle/index.ts';
 
 type Weights = Readonly<Partial<Record<ActionKind, number>>>;
 
@@ -45,18 +45,31 @@ const HABIT_MEMORY: number = 6;
 const HABIT_MIN_SAMPLES: number = 2;
 /** 癖への対策に割く割合。1にすると対策そのものが読まれて、裏をかかれ続ける */
 const COUNTER_RATE: number = 0.7;
+/** 待つ・歩くの長さの幅。毎回同じ長さだと、終わりの隙を狙われる */
+const SHORTEST_MOVEMENT: number = 5;
+const LONGEST_MOVEMENT: number = 16;
 
 /**
  * CPUの次の行動を決める。
  * 人間側と同じ見え方の戦況だけを受け取るので、隠れている行動を見て反応することはない。
  * randomは0以上1未満を返す関数。
  */
-export function chooseCpuAction(observation: BattleObservation, random: () => number): ActionKind {
+export function chooseCpuAction(observation: BattleObservation, random: () => number): Choice {
   const punish: AttackKind | null = strongestOf(observation.sureHits);
   if (punish !== null && random() < PUNISH_RATE) {
-    return punish;
+    return { action: punish };
   }
-  return pickWeighted(weightsFor(observation), random());
+  const action: ActionKind = pickWeighted(weightsFor(observation), random());
+  if (!isMovementKind(action)) {
+    return { action };
+  }
+  const variety: number = LONGEST_MOVEMENT - SHORTEST_MOVEMENT + 1;
+  return { action, frames: SHORTEST_MOVEMENT + Math.floor(random() * variety) };
+}
+
+/** 待つ・歩くの途中で、見えた隙を狩るために切り上げるか */
+export function shouldCpuCutShort({ runningMovement, sureHits }: BattleObservation): boolean {
+  return runningMovement !== null && runningMovement.elapsed > 0 && sureHits.length > 0;
 }
 
 function strongestOf(attacks: readonly AttackKind[]): AttackKind | null {
@@ -68,13 +81,13 @@ function strongestOf(attacks: readonly AttackKind[]): AttackKind | null {
 
 function weightsFor({ distance, opponent }: BattleObservation): Weights {
   const habits: readonly HabitKind[] = recentHabitsOf(opponent.timeline);
-  if (distance <= reachOf('small')) {
+  if (distance <= attackSpecOf('small').reach) {
     return withCounters(NEAR_WEIGHTS, NEAR_COUNTERS, habits);
   }
-  if (distance <= reachOf('large')) {
+  if (distance <= attackSpecOf('large').reach) {
     return withCounters(MIDDLE_WEIGHTS, MIDDLE_COUNTERS, habits);
   }
-  if (distance <= reachOf('large') + EDGE_MARGIN) {
+  if (distance <= attackSpecOf('large').reach + EDGE_MARGIN) {
     return withCounters(EDGE_WEIGHTS, EDGE_COUNTERS, habits);
   }
   return FAR_WEIGHTS;
@@ -103,10 +116,6 @@ function recentHabitsOf(timeline: readonly TimelineSegment[]): readonly HabitKin
     .map((segment: ActionSegment): ActionKind => segment.action)
     .filter((action: ActionKind): action is HabitKind => action in NEAR_COUNTERS)
     .slice(-HABIT_MEMORY);
-}
-
-function reachOf(kind: AttackKind): number {
-  return actionSpecOf(kind).attack?.reach ?? 0;
 }
 
 function entriesOf(weights: Weights): readonly [ActionKind, number][] {

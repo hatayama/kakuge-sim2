@@ -1,12 +1,15 @@
-import type { ActionKind, AttackKind, BattleEvent, BattleObservation, HitEvent } from '../battle/index.ts';
+import type { ActionKind, AttackKind, BattleEvent, BattleObservation, ForecastStep, HitEvent } from '../battle/index.ts';
 import { Match, PLAYER } from '../match/index.ts';
+import type { PlanItem } from '../match/index.ts';
 import { ActionPanel } from './action-panel.ts';
 import { createElement } from './dom.ts';
 import { createHelpDialog } from './help-dialog.ts';
 import { explainSufferedHit } from './hit-explanation.ts';
 import type { ClashFocus, HitExplanation } from './hit-explanation.ts';
 import { Hud } from './hud.ts';
-import { describeOutcome, narrateEvents } from './narration.ts';
+import { describeOutcome, narrateEvents, narrateSighting } from './narration.ts';
+import { PlanBar } from './plan-bar.ts';
+import type { PlanView } from './plan-layout.ts';
 import { StageView } from './stage-view.ts';
 import { BAND_COLORS, BAND_LABELS } from './theme.ts';
 import type { BandKind } from './theme.ts';
@@ -40,9 +43,12 @@ class Game {
   readonly #timeline: TimelineView;
   readonly #hud: Hud;
   readonly #panel: ActionPanel;
+  readonly #planBar: PlanBar;
   readonly #result: HTMLElement = createElement('div', 'result');
   readonly #resultText: HTMLElement = createElement('p', 'result__text');
   #match: Match = createMatch();
+  /** 直す対象に選んでいる予定 */
+  #selected: number | null = null;
   #speedIndex: number = 0;
   #frozenUntil: number = 0;
   /** 斬られた理由を見せて止まっている間の、見比べる行動。止まっていなければnull */
@@ -60,9 +66,20 @@ class Game {
     root.append(stageArea, timelineArea, panelArea);
 
     this.#stage = new StageView(stageCanvas);
-    this.#timeline = new TimelineView(timelineCanvas);
+    this.#timeline = new TimelineView(timelineCanvas, {
+      onSelect: (index: number | null): void => {
+        this.#selected = index;
+      },
+      onStretch: (index: number, frames: number): void => this.#match.resize(index, frames),
+    });
     this.#hud = new Hud(stageArea);
-    this.#panel = new ActionPanel(panelArea, { onChoose: (kind: ActionKind): void => this.#choose(kind) });
+    this.#panel = new ActionPanel(panelArea, { onAdd: (kind: ActionKind): void => this.#add(kind) });
+    this.#planBar = new PlanBar(stageArea, {
+      onStretch: (delta: number): void => this.#stretchSelected(delta),
+      onSwap: (offset: 1 | -1): void => this.#swapSelected(offset),
+      onRemove: (): void => this.#removeSelected(),
+      onRun: (): void => this.#run(),
+    });
     stageArea.append(this.#createTools(root), this.#createResult());
     // 止まっている間は画面のどこを押しても再開だけを行い、下にあるボタンまで押してしまわないようにする
     root.addEventListener('click', (event: MouseEvent): void => this.#resumeBy(event), { capture: true });
@@ -71,6 +88,7 @@ class Game {
         this.#resumeBy(event);
       }
     });
+    window.addEventListener('keydown', (event: KeyboardEvent): void => this.#editByKey(event));
   }
 
   start(): void {
@@ -94,12 +112,90 @@ class Game {
       return;
     }
     const frames: number = (deltaMs / 1000) * FRAMES_PER_SECOND * this.#speed.rate;
+    const wasPlayerTurn: boolean = this.#match.isPlayerTurn;
     this.#present(this.#match.advance(frames), now);
+    if (!wasPlayerTurn && this.#match.isPlayerTurn) {
+      this.#beginPlanning(now);
+    }
   }
 
-  #choose(kind: ActionKind): void {
-    this.#hud.clearMessage();
-    this.#match.choose(kind);
+  /** 止まったら、続けている途中の待つ・歩くなど、次に起きる予定をすぐ直せるように選んでおく */
+  #beginPlanning(now: number): void {
+    this.#selected = this.#match.plan.length > 0 ? 0 : null;
+    const sighting: string | null = this.#match.pauseReason === 'sighted' ? narrateSighting(this.#match.observe()) : null;
+    if (sighting !== null) {
+      this.#hud.say(sighting, now);
+    }
+  }
+
+  #add(kind: ActionKind): void {
+    this.#match.add(kind);
+    this.#selected = this.#match.plan.length - 1;
+  }
+
+  #stretchSelected(delta: number): void {
+    const item: PlanItem | undefined = this.#selectedItem();
+    if (this.#selected !== null && item !== undefined && 'frames' in item.choice) {
+      this.#match.resize(this.#selected, item.choice.frames + delta);
+    }
+  }
+
+  #swapSelected(offset: 1 | -1): void {
+    if (this.#selected !== null && this.#canSwap(offset)) {
+      this.#match.swap(this.#selected, offset);
+      this.#selected += offset;
+    }
+  }
+
+  /** 続けて押せば全部外せるように、外したあとは隣の予定を選ぶ */
+  #removeSelected(): void {
+    if (this.#selected === null) {
+      return;
+    }
+    this.#match.remove(this.#selected);
+    const last: number = this.#match.plan.length - 1;
+    this.#selected = last < 0 ? null : Math.min(this.#selected, last);
+  }
+
+  #run(): void {
+    if (this.#isPlanning(performance.now()) && this.#match.canRun) {
+      this.#hud.clearMessage();
+      this.#match.run();
+      this.#selected = null;
+    }
+  }
+
+  #editByKey(event: KeyboardEvent): void {
+    if (!this.#isPlanning(performance.now()) || document.querySelector('dialog[open]') !== null) {
+      return;
+    }
+    const edits: Readonly<Record<string, () => void>> = {
+      ArrowLeft: (): void => this.#stretchSelected(-1),
+      ArrowRight: (): void => this.#stretchSelected(1),
+      Backspace: (): void => this.#removeSelected(),
+      Enter: (): void => this.#run(),
+    };
+    const edit: (() => void) | undefined = edits[event.key];
+    if (edit === undefined || (event.key === 'Enter' && event.repeat)) {
+      return;
+    }
+    // 直前に押したボタンに焦点が残っていて、Enterでもう一度押されてしまうのを防ぐ
+    event.preventDefault();
+    edit();
+  }
+
+  #selectedItem(): PlanItem | undefined {
+    return this.#selected === null ? undefined : this.#match.plan[this.#selected];
+  }
+
+  /** 続けている途中のものは、もう始まっているので入れ替えられない */
+  #canSwap(offset: 1 | -1): boolean {
+    const plan: readonly PlanItem[] = this.#match.plan;
+    return this.#selected !== null && this.#selectedItem()?.elapsed === null && plan[this.#selected + offset]?.elapsed === null;
+  }
+
+  #isPlanning(now: number): boolean {
+    return this.#match.isPlayerTurn && !this.#match.isFinished && !this.#isStopped(now);
   }
 
   #present(events: readonly BattleEvent[], now: number): void {
@@ -142,12 +238,22 @@ class Game {
 
   #draw(now: number, deltaSeconds: number): void {
     const observation: BattleObservation = this.#match.observe();
-    this.#panel.update(observation, this.#match.isPlayerTurn && !this.#isStopped(now));
+    const isPlanning: boolean = this.#isPlanning(now);
     const time: number = this.#match.time;
-    const preview: ActionKind | null = this.#panel.preview;
-    this.#stage.draw({ observation, time, preview, now, deltaSeconds });
-    this.#timeline.draw({ observation, time, preview, focus: this.#lessonFocus });
-    this.#hud.update(observation, now);
+    const plan: PlanView | null = isPlanning
+      ? { items: this.#match.plan, steps: this.#match.forecast(), selected: this.#selected }
+      : null;
+    const plannedAttack: ForecastStep | null = plan?.steps.find(({ attack }: ForecastStep): boolean => attack !== null) ?? null;
+    this.#panel.update(isPlanning, (kind: ActionKind) => this.#match.forecastAdding(kind));
+    this.#planBar.update({
+      item: isPlanning ? (this.#selectedItem() ?? null) : null,
+      canMoveEarlier: this.#canSwap(-1),
+      canMoveLater: this.#canSwap(1),
+      canRun: isPlanning && this.#match.canRun,
+    });
+    this.#stage.draw({ observation, time, plannedAttack, now, deltaSeconds });
+    this.#timeline.draw({ observation, time, plan, focus: this.#lessonFocus, deltaSeconds });
+    this.#hud.update(observation, this.#match.isPlayerTurn, now);
     this.#hud.setLessonDismissible(now >= this.#frozenUntil);
     this.#showResult(observation, now);
   }
@@ -166,6 +272,7 @@ class Game {
 
   #restart(): void {
     this.#match = createMatch();
+    this.#selected = null;
     this.#frozenUntil = 0;
     this.#stage.reset();
     this.#hud.clearMessage();

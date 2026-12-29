@@ -1,3 +1,4 @@
+import { MOVEMENT_RECOVERY, isMovementKind } from '../battle/index.ts';
 import type { ActionKind } from '../battle/index.ts';
 
 /** 足元の中心を原点、前を+x、上を+yとしたメートル座標 */
@@ -24,6 +25,9 @@ export interface Pose {
 
 /** 柄を握る両手の間隔 */
 const HILT_GRIP_SPACING: number = 0.15;
+
+/** 歩き1歩ぶんの長さ。長く歩くときはくり返す */
+const STRIDE_FRAMES: number = 10;
 
 interface Keyframe {
   readonly at: number;
@@ -163,8 +167,15 @@ const KEYFRAMES: Readonly<Record<ActionKind, readonly Keyframe[]>> = {
   rollBack: rollKeyframes(-Math.PI * 2),
 };
 
-export function poseOfAction(action: ActionKind, elapsed: number): Pose {
-  return sample(KEYFRAMES[action], elapsed);
+/** totalは、終わりの隙まで含めた全体の長さ */
+export function poseOfAction(action: ActionKind, elapsed: number, total: number): Pose {
+  if (!isMovementKind(action)) {
+    return sample(KEYFRAMES[action], elapsed);
+  }
+  const lastMovingFrame: number = total - MOVEMENT_RECOVERY;
+  const pose: Pose = sample(KEYFRAMES[action], Math.min(elapsed, lastMovingFrame) % STRIDE_FRAMES);
+  const settled: number = (elapsed - lastMovingFrame) / MOVEMENT_RECOVERY;
+  return settled <= 0 ? pose : blend(pose, STANCE, Math.min(1, settled));
 }
 
 export function poseOfStun(elapsed: number, total: number): Pose {

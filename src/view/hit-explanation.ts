@@ -1,4 +1,4 @@
-import { TURN_FRAMES, actionSpecOf, attackSpecOf } from '../battle/index.ts';
+import { TURN_FRAMES, actionSpecOf, attackSpecOf, phasesOf } from '../battle/index.ts';
 import type {
   ActionSegment,
   ActionSpec,
@@ -9,6 +9,7 @@ import type {
   FighterId,
   FramePhase,
   HitEvent,
+  PhaseSpan,
   TimelineSegment,
   TurnSegment,
 } from '../battle/index.ts';
@@ -101,10 +102,10 @@ function reasonOfMissedAttack({ mine, foe, foeMove, distance }: Clash, attack: A
 }
 
 function reasonOfRecovery({ mine, foe, frame }: Clash): string {
-  const { attack, invincible, total }: ActionSpec = actionSpecOf(mine.action);
-  const lastUsefulFrame: number = (attack?.active ?? invincible)?.last ?? 0;
+  const recovery: PhaseSpan | undefined = phasesOf(mine.action, mine.total).at(-1);
+  const length: number = recovery === undefined ? 0 : recovery.last - recovery.first + 1;
   const remaining: number = mine.endFrame - frame;
-  return `${labelOf(mine)}のあとの隙は${total - lastUsefulFrame}F。動けるまであと${remaining}Fのところに、相手の${labelOf(foe)}が届いた`;
+  return `${labelOf(mine)}のあとの隙は${length}F。動けるまであと${remaining}Fのところに、相手の${labelOf(foe)}が届いた`;
 }
 
 /** 相手の攻撃を、自分とどれだけずれて出たかと合わせて言う。速さの数字だけでは、負けた理由にならないため */
@@ -119,7 +120,7 @@ function lastActionOf(timeline: readonly TimelineSegment[]): ActionSegment | nul
   if (last?.kind !== 'action') {
     return null;
   }
-  return { ...last, endFrame: last.startFrame + actionSpecOf(last.action).total, isInterrupted: false };
+  return { ...last, endFrame: last.startFrame + last.total, isInterrupted: false };
 }
 
 function lastTurnOf(timeline: readonly TimelineSegment[]): TurnSegment | null {

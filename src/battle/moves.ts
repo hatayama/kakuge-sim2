@@ -6,7 +6,22 @@
 export type AttackKind = 'small' | 'large';
 export type MovementKind = 'back' | 'wait' | 'forward';
 export type DodgeKind = 'spotDodge' | 'rollForward' | 'rollBack';
-export type ActionKind = AttackKind | MovementKind | DodgeKind;
+export type TechniqueKind = AttackKind | DodgeKind;
+export type ActionKind = TechniqueKind | MovementKind;
+
+/** 待つ・歩く。続ける長さを自由に決められる */
+export interface MovementChoice {
+  readonly action: MovementKind;
+  /** 終わりの隙を含まない、続けるフレーム数 */
+  readonly frames: number;
+}
+
+/** 攻撃・回避。長さは技ごとに決まっている */
+export interface TechniqueChoice {
+  readonly action: TechniqueKind;
+}
+
+export type Choice = MovementChoice | TechniqueChoice;
 
 export type FramePhase = 'startup' | 'active' | 'recovery' | 'invincible' | 'move' | 'wait';
 
@@ -25,7 +40,8 @@ export interface AttackSpec {
 
 export interface ActionSpec {
   readonly label: string;
-  readonly total: number;
+  /** 隙まで含めた全体の長さ。自由に決められる行動ではnull */
+  readonly total: number | null;
   readonly attack: AttackSpec | null;
   readonly invincible: FrameRange | null;
 }
@@ -55,7 +71,11 @@ export const HIT_ADVANTAGE: number = 2;
 export const TURN_FRAMES: number = 8;
 
 export const KNOCKBACK_FRAMES: number = 8;
-export const WALK_DISTANCE: number = 40;
+/** 歩きが1フレームに進む長さ */
+export const WALK_SPEED: number = 4;
+export const MAX_MOVEMENT_FRAMES: number = 60;
+/** 待つ・歩くのあとの隙。様子見だけで得をしないように、途中で切り上げたときにも必ず払わせる */
+export const MOVEMENT_RECOVERY: number = 3;
 export const ROLL_FRAMES: FrameRange = { first: 3, last: 22 };
 export const ROLL_BACK_DISTANCE: number = 160;
 /** 前転は、相手をこれだけ通り過ぎた背後まで転がる */
@@ -64,9 +84,9 @@ export const ROLL_BEHIND_DISTANCE: number = 80;
 export const ROLL_FORWARD_LIMIT: number = DEFAULT_START_DISTANCE + ROLL_BEHIND_DISTANCE;
 
 const ACTION_SPECS: Readonly<Record<ActionKind, ActionSpec>> = {
-  back: { label: '後退', total: 10, attack: null, invincible: null },
-  wait: { label: '待つ', total: 10, attack: null, invincible: null },
-  forward: { label: '前進', total: 10, attack: null, invincible: null },
+  back: { label: '後退', total: null, attack: null, invincible: null },
+  wait: { label: '待つ', total: null, attack: null, invincible: null },
+  forward: { label: '前進', total: null, attack: null, invincible: null },
   small: {
     label: '小攻撃',
     total: 30,
@@ -84,7 +104,7 @@ const ACTION_SPECS: Readonly<Record<ActionKind, ActionSpec>> = {
   rollBack: { label: '後転', total: 38, attack: null, invincible: ROLL_FRAMES },
 };
 
-export const ACTION_KINDS: readonly ActionKind[] = Object.keys(ACTION_SPECS) as ActionKind[];
+export const ATTACK_KINDS: readonly AttackKind[] = ['small', 'large'];
 
 export function actionSpecOf(kind: ActionKind): ActionSpec {
   return ACTION_SPECS[kind];
@@ -102,23 +122,48 @@ export function contains(range: FrameRange, frame: number): boolean {
   return range.first <= frame && frame <= range.last;
 }
 
-/** 行動全体を、発生・持続・無敵・隙などの区間に分ける */
-export function phasesOf(kind: ActionKind): readonly PhaseSpan[] {
-  const spec: ActionSpec = actionSpecOf(kind);
-  if (kind === 'wait') {
-    return [{ phase: 'wait', first: 1, last: spec.total }];
-  }
-  if (spec.attack !== null) {
-    return splitAround('active', spec.attack.active, spec.total);
-  }
-  if (spec.invincible !== null) {
-    return splitAround('invincible', spec.invincible, spec.total);
-  }
-  return [{ phase: 'move', first: 1, last: spec.total }];
+export function isAttack(kind: ActionKind): kind is AttackKind {
+  return kind === 'small' || kind === 'large';
 }
 
-export function phaseAt(kind: ActionKind, frame: number): FramePhase {
-  const span: PhaseSpan | undefined = phasesOf(kind).find((phase: PhaseSpan): boolean => contains(phase, frame));
+export function isMovementKind(kind: ActionKind): kind is MovementKind {
+  return actionSpecOf(kind).total === null;
+}
+
+export function isMovement(choice: Choice): choice is MovementChoice {
+  return 'frames' in choice;
+}
+
+/** 隙まで含めた全体の長さ */
+export function totalFramesOf(choice: Choice): number {
+  if (isMovement(choice)) {
+    return choice.frames + MOVEMENT_RECOVERY;
+  }
+  const { total }: ActionSpec = actionSpecOf(choice.action);
+  if (total === null) {
+    throw new Error(`${choice.action} needs frames`);
+  }
+  return total;
+}
+
+/** 全体でtotalフレームの行動を、発生・持続・無敵・隙などの区間に分ける */
+export function phasesOf(kind: ActionKind, total: number): readonly PhaseSpan[] {
+  const spec: ActionSpec = actionSpecOf(kind);
+  if (spec.attack !== null) {
+    return splitAround('active', spec.attack.active, total);
+  }
+  if (spec.invincible !== null) {
+    return splitAround('invincible', spec.invincible, total);
+  }
+  const lastMovingFrame: number = total - MOVEMENT_RECOVERY;
+  return [
+    { phase: kind === 'wait' ? 'wait' : 'move', first: 1, last: lastMovingFrame },
+    { phase: 'recovery', first: lastMovingFrame + 1, last: total },
+  ];
+}
+
+export function phaseAt(kind: ActionKind, total: number, frame: number): FramePhase {
+  const span: PhaseSpan | undefined = phasesOf(kind, total).find((phase: PhaseSpan): boolean => contains(phase, frame));
   if (span === undefined) {
     throw new Error(`frame ${frame} is outside of ${kind}`);
   }

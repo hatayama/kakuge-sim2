@@ -1,5 +1,5 @@
 import { REACTION_FRAMES, STAGE_HALF_WIDTH, actionSpecOf, phaseAt } from '../battle/index.ts';
-import type { ActionKind, AttackSpec, BattleObservation, FighterObservation, TimelineSegment } from '../battle/index.ts';
+import type { AttackSpec, BattleObservation, FighterObservation, ForecastStep, TimelineSegment } from '../battle/index.ts';
 import { CanvasSurface } from './canvas-surface.ts';
 import { SILHOUETTE_LOOK, paintBladeTrail, paintFighter } from './fighter-painter.ts';
 import type { FighterLook } from './fighter-painter.ts';
@@ -55,7 +55,8 @@ export interface StageFrame {
   /** 描画用の時刻（フレーム）。小数を含む */
   readonly time: number;
   /** 選ぼうとしている行動。リーチを床に示す */
-  readonly preview: ActionKind | null;
+  /** 予定の中で最初に出す攻撃。なければnull */
+  readonly plannedAttack: ForecastStep | null;
   readonly now: number;
   readonly deltaSeconds: number;
 }
@@ -185,16 +186,17 @@ export class StageView {
     }
   }
 
+  /** 予定した攻撃を出す場所から、どこまで届くか */
   #drawReach(context: CanvasRenderingContext2D, camera: Camera, frame: StageFrame): void {
-    const reach: number | undefined = frame.preview === null ? undefined : actionSpecOf(frame.preview).attack?.reach;
-    if (reach === undefined) {
+    const { observation, plannedAttack }: StageFrame = frame;
+    const reach: number | undefined = plannedAttack === null ? undefined : actionSpecOf(plannedAttack.choice.action).attack?.reach;
+    if (plannedAttack === null || reach === undefined) {
       return;
     }
-    const { observation }: StageFrame = frame;
-    const direction: number = observation.opponent.position >= observation.self.position ? 1 : -1;
-    const startX: number = this.#toScreenX(camera, this.#player.x);
+    const direction: number = observation.opponent.position >= plannedAttack.position ? 1 : -1;
+    const startX: number = this.#toScreenX(camera, plannedAttack.position / CENTIMETERS_PER_METER);
     const length: number = (reach / CENTIMETERS_PER_METER) * camera.scale * direction;
-    context.fillStyle = observation.distance <= reach ? BAND_COLORS.active : '#6b6f88';
+    context.fillStyle = plannedAttack.attack?.hitFrame !== null ? BAND_COLORS.active : '#6b6f88';
     context.fillRect(Math.min(startX, startX + length), camera.floorY + 16, Math.abs(length), 6);
   }
 
@@ -374,7 +376,7 @@ function poseFor(
   }
   switch (segment?.kind) {
     case 'action':
-      return poseOfAction(segment.action, elapsed);
+      return poseOfAction(segment.action, elapsed, segment.total);
     case 'stun':
       return poseOfStun(elapsed, segment.endFrame - segment.startFrame);
     default:
@@ -387,14 +389,14 @@ function swingPosesOf(segment: TimelineSegment | undefined, elapsed: number): re
   if (segment?.kind !== 'action') {
     return [];
   }
-  const { action }: typeof segment = segment;
+  const { action, total }: typeof segment = segment;
   const attack: AttackSpec | null = actionSpecOf(action).attack;
   if (attack === null || elapsed < attack.active.first - TRAIL_FRAMES || elapsed > attack.active.last + TRAIL_FRAMES) {
     return [];
   }
   return Array.from({ length: TRAIL_SAMPLES }, (_: unknown, index: number): Pose => {
     const age: number = TRAIL_FRAMES * (1 - index / (TRAIL_SAMPLES - 1));
-    return poseOfAction(action, Math.max(0, elapsed - age));
+    return poseOfAction(action, Math.max(0, elapsed - age), total);
   });
 }
 
@@ -405,6 +407,5 @@ function bandAt(segment: TimelineSegment | undefined, elapsed: number): BandKind
   if (segment.kind !== 'action') {
     return segment.kind;
   }
-  const lastFrame: number = actionSpecOf(segment.action).total;
-  return phaseAt(segment.action, Math.min(lastFrame, Math.max(1, Math.ceil(elapsed))));
+  return phaseAt(segment.action, segment.total, Math.min(segment.total, Math.max(1, Math.ceil(elapsed))));
 }

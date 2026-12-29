@@ -65,11 +65,11 @@ export class Hud {
     this.#lessonHint.classList.toggle('lesson__hint--ready', isDismissible);
   }
 
-  update(observation: BattleObservation, now: number): void {
+  update(observation: BattleObservation, isPlayerTurn: boolean, now: number): void {
     this.#playerHp.value = observation.self.hp;
     this.#cpuHp.value = observation.opponent.hp;
-    setText(this.#turn, describeTurn(observation));
-    this.#turn.classList.toggle('hud__turn--mine', observation.self.isChoosing && observation.outcome === null);
+    setText(this.#turn, describeTurn(observation, isPlayerTurn));
+    this.#turn.classList.toggle('hud__turn--mine', isPlayerTurn && observation.outcome === null);
     const isStale: boolean = observation.opponent.timeline.at(-1)?.kind === 'hidden';
     setText(this.#distance, `間合い ${(observation.distance / 100).toFixed(1)}m${isStale ? '？' : ''}`);
     this.#message.classList.toggle('hud__message--visible', now < this.#messageExpiresAt);
