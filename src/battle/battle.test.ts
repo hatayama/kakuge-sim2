@@ -175,8 +175,12 @@ describe('振り向き', () => {
   });
 
   /** 前転が万能にならないように、待って見ている相手には、どの拍子で転がっても狩られることを確かめる */
-  it.each<[number]>([[0], [1], [2], [3], [4]])('その場回避を%d回はさんだ前転も、待って見ていた相手に狩られる', (dodges: number) => {
-    const battle: Battle = battleAt(90);
+  it.each<[number, number]>(
+    [90, 210, 320].flatMap((distance: number): [number, number][] =>
+      [0, 1, 2, 3, 4].map((dodges: number): [number, number] => [distance, dodges]),
+    ),
+  )('%dcmから、その場回避を%d回はさんだ前転も、待って見ていた相手に狩られる', (distance: number, dodges: number) => {
+    const battle: Battle = battleAt(distance);
     const plan: ActionKind[] = [...Array.from({ length: dodges }, (): ActionKind => 'spotDodge'), 'rollForward'];
     const chooseWatching = (): ActionKind => {
       const { opponent, sureHits }: BattleObservation = battle.observe('p2');
