@@ -2,6 +2,8 @@ import type { ActionKind, AttackKind, BattleEvent, BattleObservation, ForecastSt
 import { Match, PLAYER } from '../match/index.ts';
 import type { Footage, News, PlanItem } from '../match/index.ts';
 import { ActionPanel } from './action-panel.ts';
+import { summarizeDefeat } from './defeat-summary.ts';
+import type { SufferedHit } from './defeat-summary.ts';
 import { createElement } from './dom.ts';
 import { createHelpDialog } from './help-dialog.ts';
 import { explainSufferedHit } from './hit-explanation.ts';
@@ -10,6 +12,7 @@ import { Hud } from './hud.ts';
 import { describeOutcome, describeTravel, narrateEvents, narratePassing, narrateWhiff } from './narration.ts';
 import { PlanBar } from './plan-bar.ts';
 import type { PlanView } from './plan-layout.ts';
+import { ResultPanel } from './result-panel.ts';
 import { StageView } from './stage-view.ts';
 import type { Destination } from './stage-view.ts';
 import { BAND_COLORS, BAND_LABELS } from './theme.ts';
@@ -52,8 +55,7 @@ class Game {
   readonly #hud: Hud;
   readonly #panel: ActionPanel;
   readonly #planBar: PlanBar;
-  readonly #result: HTMLElement = createElement('div', 'result');
-  readonly #resultText: HTMLElement = createElement('p', 'result__text');
+  readonly #result: ResultPanel = new ResultPanel((): void => this.#restart());
   #match: Match = createMatch();
   /** 直す対象に選んでいる予定 */
   #selected: number | null = null;
@@ -62,6 +64,8 @@ class Game {
   /** 斬られた理由を見せて止まっている間の、見比べる行動。止まっていなければnull */
   #lessonFocus: ClashFocus | null = null;
   #playback: Playback | null = null;
+  /** この試合で自分が斬られた記録 */
+  #sufferedHits: readonly SufferedHit[] = [];
   #lastTick: number = 0;
 
   constructor(root: HTMLElement) {
@@ -89,7 +93,7 @@ class Game {
       onRemove: (): void => this.#removeSelected(),
       onRun: (): void => this.#run(),
     });
-    stageArea.append(this.#createTools(root), this.#createResult());
+    stageArea.append(this.#createTools(root), this.#result.element);
     // 止まっている間は画面のどこを押しても再開だけを行い、下にあるボタンまで押してしまわないようにする
     root.addEventListener('click', (event: MouseEvent): void => this.#resumeBy(event), { capture: true });
     window.addEventListener('keydown', (event: KeyboardEvent): void => {
@@ -237,7 +241,11 @@ class Game {
       this.#hud.say(message, now);
     }
     const hits: readonly HitEvent[] = events.filter((event: BattleEvent): event is HitEvent => event.type === 'hit');
+    const lost: number = footage.sceneAt(frame - 1).self.hp - scene.self.hp;
     for (const hit of hits) {
+      if (hit.attacker !== PLAYER) {
+        this.#sufferedHits = [...this.#sufferedHits, { hit, lost, isTrade: hits.length > 1 }];
+      }
       this.#stage.showHit(hit.attacker === PLAYER ? 'cpu' : 'player', hit.damage, now);
       this.#frozenUntil = Math.max(this.#frozenUntil, now + HIT_STOP_MS[hit.move]);
     }
@@ -305,12 +313,13 @@ class Game {
     });
   }
 
-  #showResult(observation: BattleObservation, now: number): void {
-    const isVisible: boolean = observation.outcome !== null && !this.#isStopped(now);
-    if (observation.outcome !== null) {
-      this.#resultText.textContent = describeOutcome(observation.outcome, PLAYER);
+  #showResult({ outcome }: BattleObservation, now: number): void {
+    if (outcome === null || this.#isStopped(now)) {
+      this.#result.hide();
+      return;
     }
-    this.#result.hidden = !isVisible;
+    const hasWon: boolean = outcome.winner === PLAYER;
+    this.#result.show(describeOutcome(outcome, PLAYER), hasWon ? null : summarizeDefeat(this.#sufferedHits));
   }
 
   get #speed(): Speed {
@@ -321,6 +330,7 @@ class Game {
     this.#match = createMatch();
     this.#selected = null;
     this.#playback = null;
+    this.#sufferedHits = [];
     this.#frozenUntil = 0;
     this.#stage.reset();
     this.#hud.clearMessage();
@@ -342,14 +352,6 @@ class Game {
     helpButton.addEventListener('click', (): void => help.showModal());
     tools.append(speedButton, restartButton, helpButton);
     return tools;
-  }
-
-  #createResult(): HTMLElement {
-    const retry: HTMLButtonElement = createElement('button', 'result__retry', 'もう一回');
-    retry.addEventListener('click', (): void => this.#restart());
-    this.#result.append(this.#resultText, retry);
-    this.#result.hidden = true;
-    return this.#result;
   }
 }
 

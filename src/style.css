@@ -338,7 +338,7 @@ button {
   justify-items: center;
   gap: 16px;
   z-index: 2;
-  background: rgb(18 20 28 / 62%);
+  background: rgb(18 20 28 / 78%);
 }
 
 .result[hidden] {
@@ -348,6 +348,47 @@ button {
 .result__text {
   font-size: 40px;
   font-weight: 800;
+}
+
+.result__causes {
+  display: grid;
+  gap: 4px;
+  min-width: 300px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.result__cause {
+  display: grid;
+  grid-template-columns: 1fr auto 3.2em;
+  gap: 14px;
+}
+
+.result__cause:first-child {
+  color: var(--accent);
+}
+
+.result__count,
+.result__lost {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.result__advice {
+  max-width: 32em;
+  font-size: 15px;
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
+}
+
+/* 勝ったときは敗因がないので、空いた行を残さない */
+.result__causes:empty,
+.result__advice:empty {
+  display: none;
 }
 
 .result__retry {
@@ -580,6 +621,25 @@ button {
   .lesson__reason {
     font-size: 13px;
     line-height: 1.4;
+  }
+
+  /* 舞台の高さだけでは敗因が入りきらないので、画面全体に広げる */
+  .result {
+    position: fixed;
+    gap: 10px;
+    padding: 0 16px;
+  }
+
+  .result__text {
+    font-size: 28px;
+  }
+
+  .result__causes {
+    font-size: 14px;
+  }
+
+  .result__advice {
+    font-size: 13px;
   }
 
   /* 上に置くとキャラの頭に被るので、地面の部分に収める */
