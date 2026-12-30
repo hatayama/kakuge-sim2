@@ -144,7 +144,7 @@ button {
   color: #14161f;
 }
 
-.hud__turn--stopped {
+.hud__turn--rewound {
   background: var(--cpu);
   color: #14161f;
 }

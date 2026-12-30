@@ -1,4 +1,4 @@
-import { Battle, MAX_MOVEMENT_FRAMES, isAttack, isMovement, isMovementKind } from '../battle/index.ts';
+import { Battle, MAX_MOVEMENT_FRAMES, isMovement, isMovementKind } from '../battle/index.ts';
 import type {
   ActionKind,
   BattleEvent,
@@ -12,11 +12,10 @@ import type {
   Travel,
 } from '../battle/index.ts';
 import { chooseCpuAction, shouldCpuCutShort } from '../cpu/index.ts';
-import { countSighted, revealBetween, whiffOf } from './reveal.ts';
-import type { Reveal, Swing, Whiff } from './reveal.ts';
+import { Footage } from './footage.ts';
+import type { Moment } from './footage.ts';
 
-export { sceneOf } from './reveal.ts';
-export type { Reveal, Whiff } from './reveal.ts';
+export type { Footage, News, Whiff } from './footage.ts';
 
 export const PLAYER: FighterId = 'p1';
 const CPU: FighterId = 'p2';
@@ -25,19 +24,6 @@ export const DEFAULT_MOVEMENT_FRAMES: number = 10;
 
 /** 時間が止まって、予定を組み直せるようになった理由 */
 export type PauseReason = 'empty' | 'sighted' | 'landed' | 'struck';
-
-/** 時間を進めて分かったこと */
-export interface MatchUpdate {
-  readonly events: readonly BattleEvent[];
-  /** 隠れていた相手の動きが明らかになったときだけ持つ */
-  readonly reveal: Reveal | null;
-  /** 自分の攻撃が届かなかったと分かったときだけ持つ。相手が見えてから伝えるので、振った瞬間より遅れる */
-  readonly whiff: Whiff | null;
-  /** プレイヤーがまだ動けないうちに、相手が動けるようになったときだけ持つ、終わったばかりの相手の行動。見えていない間は知らせない */
-  readonly opponentFreed: TimelineSegment | null;
-}
-
-const NOTHING_HAPPENED: MatchUpdate = { events: [], reveal: null, whiff: null, opponentFreed: null };
 
 /** 予定の1つ。先頭には、続けている途中の待つ・歩くが入ることがある */
 export interface PlanItem {
@@ -49,8 +35,9 @@ export interface PlanItem {
 /**
  * プレイヤーとCPUの1試合。
  *
- * 使い方: isPlayerTurnの間はadd()などで予定を組み、run()で実行する。それ以外はadvance()で時間を進める。
- * 予定が尽きるか、相手の技が見えるか、斬り合いが起きると、次に動きを変えられる時に止まってisPlayerTurnに戻る。
+ * 使い方: add()などで予定を組み、run()で実行すると、次に予定を組めるようになるまで一気に進む。
+ * 進むのは、予定が尽きるか、相手の技が見えるか、斬り合いが起きて、次に動きを変えられる時まで。
+ * 画面には、run()の返す記録を時間をかけて流す。流し終えるまで、observe()やplanは先の時刻のものになっている。
  * CPUの番は自動で処理され、CPUにプレイヤーの予定は伝わらない。randomは0以上1未満を返す関数。
  */
 export class Match {
@@ -62,13 +49,12 @@ export class Match {
   #isPlayerTurn: boolean = true;
   /** 前に止まってから起きた、予定を考え直すきっかけ */
   #news: PauseReason = 'empty';
-  /** 当たったか外れたかが、まだ分かっていない自分の攻撃 */
-  #swing: Swing | null = null;
-  /** 1フレームに満たない、まだ進めていない時間 */
-  #pendingFrames: number = 0;
+  /** 添字の時刻に起きたこと */
+  readonly #moments: Moment[] = [];
 
   constructor(random: () => number) {
     this.#random = random;
+    this.#remember([]);
   }
 
   get isPlayerTurn(): boolean {
@@ -81,11 +67,6 @@ export class Match {
 
   get pauseReason(): PauseReason {
     return this.#news;
-  }
-
-  /** 描画用の時刻（フレーム）。進行中は、次のフレームまでの途中経過を含む */
-  get time(): number {
-    return this.observe().frame + this.#pendingFrames;
   }
 
   /** 古い順の予定。続けている途中の待つ・歩くがあれば先頭に含む */
@@ -181,35 +162,21 @@ export class Match {
     }
   }
 
-  /** 予定を実行に移す。予定がなければ何もしない */
-  run(): void {
-    if (this.canRun) {
-      this.#isPlayerTurn = false;
-      this.#news = 'empty';
+  /** 予定を実行し、起きたことの記録を返す。予定がなければ何もせずにnullを返す */
+  run(): Footage | null {
+    if (!this.canRun) {
+      return null;
     }
+    const start: BattleObservation = this.observe();
+    this.#isPlayerTurn = false;
+    this.#news = 'empty';
+    while (!this.#isPlayerTurn && !this.isFinished) {
+      this.#step();
+    }
+    return new Footage(start, this.observe(), this.#moments.slice());
   }
 
-  /**
-   * 時間を進め、分かったことを返す。
-   * プレイヤーの番になるか、何かが起きたフレームで止まり、余った時間は捨てる。
-   */
-  advance(frames: number): MatchUpdate {
-    this.#pendingFrames += frames;
-    while (this.#pendingFrames >= 1 && !this.#isPlayerTurn && !this.isFinished) {
-      this.#pendingFrames--;
-      const update: MatchUpdate = this.#step();
-      if (hasNews(update)) {
-        this.#pendingFrames = 0;
-        return update;
-      }
-    }
-    if (this.#isPlayerTurn || this.isFinished) {
-      this.#pendingFrames = 0;
-    }
-    return NOTHING_HAPPENED;
-  }
-
-  #step(): MatchUpdate {
+  #step(): void {
     // プレイヤーの入力を反映する前の戦況で決めさせて、後出しにならないようにする
     const cpuView: BattleObservation = this.#battle.observe(CPU);
     const cpuChoice: Choice | null = this.#isAwaiting(CPU) ? chooseCpuAction(cpuView, this.#random) : null;
@@ -225,29 +192,16 @@ export class Match {
       ...(this.#isAwaiting(PLAYER) ? { [PLAYER]: this.#takeNext() } : {}),
     });
 
-    const before: BattleObservation = this.observe();
+    const sightedBefore: number = countSighted(this.observe());
     const events: readonly BattleEvent[] = this.#battle.step();
-    const after: BattleObservation = this.observe();
-    this.#news = newsOf(events) ?? (countSighted(after) > countSighted(before) ? 'sighted' : this.#news);
+    this.#remember(events);
+    this.#news = newsOf(events) ?? (countSighted(this.observe()) > sightedBefore ? 'sighted' : this.#news);
     this.#pauseIfNeeded();
-    return {
-      events,
-      reveal: revealBetween(before, after, events),
-      whiff: this.#settleSwing(events, after),
-      opponentFreed: this.#isPlayerTurn ? null : justFreed(after),
-    };
   }
 
-  /** 当たる・避けられる・潰されるのどれでもなく終わった攻撃を、相手が見えた時点で空振りとみなす */
-  #settleSwing(events: readonly BattleEvent[], after: BattleObservation): Whiff | null {
-    if (events.length > 0) {
-      this.#swing = null;
-    }
-    const whiff: Whiff | null = this.#swing === null ? null : whiffOf(this.#swing, after);
-    if (whiff !== null) {
-      this.#swing = null;
-    }
-    return whiff;
+  #remember(events: readonly BattleEvent[]): void {
+    const { frame, self, opponent }: BattleObservation = this.observe();
+    this.#moments[frame] = { selfHp: self.hp, opponentHp: opponent.hp, events };
   }
 
   /** 動きを変えられる時に、考え直すきっかけがあるか予定が尽きていれば止める */
@@ -263,9 +217,6 @@ export class Match {
       throw new Error('the plan is empty');
     }
     this.#queue = rest;
-    if (isAttack(next.action)) {
-      this.#swing = { move: next.action, startFrame: this.#battle.observe(PLAYER).frame };
-    }
     return next;
   }
 
@@ -292,13 +243,11 @@ export class Match {
   }
 }
 
-function hasNews({ events, reveal, whiff, opponentFreed }: MatchUpdate): boolean {
-  return events.length > 0 || reveal !== null || whiff !== null || opponentFreed !== null;
-}
-
-/** 動けるようになったと確実に分かる相手が、直前までしていたこと */
-function justFreed({ opponent, outcome }: BattleObservation): TimelineSegment | null {
-  return opponent.isChoosing && outcome === null ? (opponent.timeline.at(-1) ?? null) : null;
+/** 正体の見えている、相手の技の数 */
+function countSighted({ opponent }: BattleObservation): number {
+  return opponent.timeline.filter(
+    (segment: TimelineSegment): boolean => segment.kind === 'action' && !isMovementKind(segment.action),
+  ).length;
 }
 
 function defaultChoiceOf(action: ActionKind): Choice {

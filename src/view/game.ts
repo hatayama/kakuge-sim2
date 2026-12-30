@@ -1,13 +1,13 @@
 import type { ActionKind, AttackKind, BattleEvent, BattleObservation, ForecastStep, HitEvent, Travel } from '../battle/index.ts';
-import { Match, PLAYER, sceneOf } from '../match/index.ts';
-import type { MatchUpdate, PlanItem, Reveal } from '../match/index.ts';
+import { Match, PLAYER } from '../match/index.ts';
+import type { Footage, News, PlanItem } from '../match/index.ts';
 import { ActionPanel } from './action-panel.ts';
 import { createElement } from './dom.ts';
 import { createHelpDialog } from './help-dialog.ts';
 import { explainSufferedHit } from './hit-explanation.ts';
 import type { ClashFocus, HitExplanation } from './hit-explanation.ts';
 import { Hud } from './hud.ts';
-import { describeOutcome, describeTravel, narrateEvents, narrateReveal, narrateWhiff } from './narration.ts';
+import { describeOutcome, describeTravel, narrateEvents, narratePassing, narrateWhiff } from './narration.ts';
 import { PlanBar } from './plan-bar.ts';
 import type { PlanView } from './plan-layout.ts';
 import { StageView } from './stage-view.ts';
@@ -19,21 +19,16 @@ import { TimelineView } from './timeline-view.ts';
 const FRAMES_PER_SECOND: number = 60;
 /** 命中の瞬間に止める時間。大攻撃は長く止めて、一撃の重さを出す */
 const HIT_STOP_MS: Readonly<Record<AttackKind, number>> = { small: 350, large: 800 };
-/** 相手が先に動けるようになったときに止める時間 */
-const OPPONENT_FREED_STOP_MS: number = 500;
 /** 斬られた理由を、連打で読み飛ばさないように最低限見せる時間 */
 const LESSON_MIN_MS: number = 700;
 /** タブを離れて戻ったときに、溜まった時間を一気に進めないための上限 */
 const MAX_DELTA_MS: number = 100;
 
-/** 時間を止めて、隠れていた相手の動きを見せている途中 */
-interface Replay {
-  readonly reveal: Reveal;
-  /** 相手をどの時刻まで見せたか。小数を含む */
+/** 実行した結果を流している途中 */
+interface Playback {
+  readonly footage: Footage;
+  /** どの時刻まで流したか。小数を含む */
   readonly cursor: number;
-  readonly caption: string;
-  /** 見せ終えてから伝えること */
-  readonly update: MatchUpdate;
 }
 
 interface Speed {
@@ -66,9 +61,7 @@ class Game {
   #frozenUntil: number = 0;
   /** 斬られた理由を見せて止まっている間の、見比べる行動。止まっていなければnull */
   #lessonFocus: ClashFocus | null = null;
-  #replay: Replay | null = null;
-  /** 相手が先に動けることを知らせて止まっているのは、この時刻まで */
-  #opponentFreedUntil: number = 0;
+  #playback: Playback | null = null;
   #lastTick: number = 0;
 
   constructor(root: HTMLElement) {
@@ -124,41 +117,27 @@ class Game {
   }
 
   #advance(now: number, deltaMs: number): void {
-    const frames: number = (deltaMs / 1000) * FRAMES_PER_SECOND * this.#speed.rate;
-    if (this.#replay !== null) {
-      this.#continueReplay(this.#replay, frames, now);
+    if (this.#playback === null || this.#isStopped(now)) {
       return;
     }
-    if (this.#isStopped(now)) {
-      return;
+    const { footage, cursor }: Playback = this.#playback;
+    const goal: number = Math.min(footage.to, cursor + (deltaMs / 1000) * FRAMES_PER_SECOND * this.#speed.rate);
+    for (let frame: number = Math.floor(cursor) + 1; frame <= goal; frame++) {
+      this.#present(footage, frame, now);
+      if (this.#isStopped(now)) {
+        this.#playUntil(footage, frame);
+        return;
+      }
     }
-    const wasPlayerTurn: boolean = this.#match.isPlayerTurn;
-    const update: MatchUpdate = this.#match.advance(frames);
-    if (!wasPlayerTurn && this.#match.isPlayerTurn) {
-      this.#beginPlanning();
-    }
-    if (update.reveal === null) {
-      this.#present(update, now);
-      return;
-    }
-    // 当たったことは、そこまでの動きを見せ終えてから伝える
-    const caption: string = update.events.length > 0 ? '見えていなかった相手の動き' : narrateReveal(update.reveal);
-    this.#hud.clearMessage();
-    this.#replay = { reveal: update.reveal, cursor: update.reveal.from, caption, update };
+    this.#playUntil(footage, goal);
   }
 
-  /** 飛ばすと瞬間移動に見えるので、試合と同じ速さで、隠れていた分をすべて見せる */
-  #continueReplay(replay: Replay, frames: number, now: number): void {
-    const { reveal, cursor, caption, update }: Replay = replay;
-    if (cursor + frames < reveal.to) {
-      this.#replay = { ...replay, cursor: cursor + frames };
-      return;
+  /** 流し終えたら、次の予定を組む番になる */
+  #playUntil(footage: Footage, cursor: number): void {
+    this.#playback = cursor < footage.to ? { footage, cursor } : null;
+    if (this.#playback === null) {
+      this.#beginPlanning();
     }
-    this.#replay = null;
-    if (update.events.length === 0) {
-      this.#hud.say(caption, now);
-    }
-    this.#present(update, now);
   }
 
   /** 止まったら、続けている途中の待つ・歩くなど、次に起きる予定をすぐ直せるように選んでおく */
@@ -198,7 +177,8 @@ class Game {
   #run(): void {
     if (this.#isPlanning(performance.now()) && this.#match.canRun) {
       this.#hud.clearMessage();
-      this.#match.run();
+      const footage: Footage | null = this.#match.run();
+      this.#playback = footage === null ? null : { footage, cursor: footage.from };
       this.#selected = null;
     }
   }
@@ -233,19 +213,22 @@ class Game {
   }
 
   #isPlanning(now: number): boolean {
-    return this.#match.isPlayerTurn && !this.#match.isFinished && !this.#isStopped(now);
+    return this.#playback === null && !this.#match.isFinished && !this.#isStopped(now);
   }
 
-  #present({ events, whiff, opponentFreed }: MatchUpdate, now: number): void {
-    if (opponentFreed !== null) {
-      this.#opponentFreedUntil = now + OPPONENT_FREED_STOP_MS;
-      this.#frozenUntil = Math.max(this.#frozenUntil, this.#opponentFreedUntil);
+  /** その時刻に起きたことを伝え、斬り合いなら時間を止める */
+  #present(footage: Footage, frame: number, now: number): void {
+    const { events, whiff }: News = footage.newsAt(frame);
+    const scene: BattleObservation = footage.sceneAt(frame);
+    const passing: string | null = narratePassing(footage.sceneAt(frame - 1), scene);
+    if (passing !== null) {
+      this.#hud.say(passing, now);
     }
     if (whiff !== null) {
       this.#hud.say(narrateWhiff(whiff), now);
     }
     const message: string | null = narrateEvents(events, PLAYER);
-    const explanation: HitExplanation | null = explainSufferedHit(events, this.#match.observe(), PLAYER);
+    const explanation: HitExplanation | null = explainSufferedHit(events, scene, PLAYER);
     if (message !== null && explanation !== null) {
       this.#lessonFocus = explanation.focus;
       this.#hud.showLesson(message, explanation.reason);
@@ -261,7 +244,7 @@ class Game {
   }
 
   #isStopped(now: number): boolean {
-    return now < this.#frozenUntil || this.#lessonFocus !== null || this.#replay !== null;
+    return now < this.#frozenUntil || this.#lessonFocus !== null;
   }
 
   /** 理由を見せて止まっていれば再開する。連打で読み飛ばさないよう、命中の演出が終わるまでは受け付けない */
@@ -283,11 +266,10 @@ class Game {
 
   #draw(now: number, deltaSeconds: number): void {
     const isPlanning: boolean = this.#isPlanning(now);
-    const replay: Replay | null = this.#replay;
+    const playback: Playback | null = this.#playback;
     const observation: BattleObservation =
-      replay === null ? this.#match.observe() : sceneOf(replay.reveal, Math.floor(replay.cursor));
-    const time: number = replay === null ? this.#match.time : observation.frame;
-    const opponentTime: number = replay?.cursor ?? time;
+      playback === null ? this.#match.observe() : playback.footage.sceneAt(Math.floor(playback.cursor));
+    const time: number = playback?.cursor ?? observation.frame;
     const plan: PlanView | null = isPlanning
       ? { items: this.#match.plan, steps: this.#match.forecast(), selected: this.#selected }
       : null;
@@ -300,12 +282,13 @@ class Game {
       canRun: isPlanning && this.#match.canRun,
     });
     this.#stage.draw({
-      observation, time, opponentTime, plannedAttack, destinations: isPlanning ? this.#destinations() : [], now, deltaSeconds,
+      observation, time, plannedAttack, destinations: isPlanning ? this.#destinations() : [], now, deltaSeconds,
     });
     this.#timeline.draw({
-      observation, time, plan, focus: this.#lessonFocus, replayedUntil: replay?.cursor ?? null, deltaSeconds,
+      observation, time, plan, focus: this.#lessonFocus, deltaSeconds,
     });
-    this.#hud.update({ observation, isPlayerTurn: this.#match.isPlayerTurn, stopCaption: this.#stopCaption(now), now });
+    const isRewound: boolean = playback !== null && playback.cursor < playback.footage.startedAt;
+    this.#hud.update({ observation, isPlayerTurn: isPlanning, rewindCaption: isRewound ? '相手が動き出した所から再生' : null, now });
     this.#hud.setLessonDismissible(now >= this.#frozenUntil);
     this.#showResult(observation, now);
   }
@@ -320,13 +303,6 @@ class Game {
       const isSelected: boolean = index === this.#selected;
       return [{ travel, caption: isSelected ? describeTravel(item.choice.action, travel, item.elapsed !== null) : null }];
     });
-  }
-
-  #stopCaption(now: number): string | null {
-    if (this.#replay !== null) {
-      return this.#replay.caption;
-    }
-    return now < this.#opponentFreedUntil ? '相手が先に動ける' : null;
   }
 
   #showResult(observation: BattleObservation, now: number): void {
@@ -344,8 +320,7 @@ class Game {
   #restart(): void {
     this.#match = createMatch();
     this.#selected = null;
-    this.#replay = null;
-    this.#opponentFreedUntil = 0;
+    this.#playback = null;
     this.#frozenUntil = 0;
     this.#stage.reset();
     this.#hud.clearMessage();

@@ -1,4 +1,4 @@
-import { actionSpecOf, attackSpecOf, isMovementKind } from '../battle/index.ts';
+import { actionSpecOf, attackSpecOf } from '../battle/index.ts';
 import type {
   ActionKind,
   BattleEvent,
@@ -12,7 +12,7 @@ import type {
   TimelineSegment,
   Travel,
 } from '../battle/index.ts';
-import type { Reveal, Whiff } from '../match/index.ts';
+import type { Whiff } from '../match/index.ts';
 
 /** 0.1m刻みで表示すると、0.0mになってしまう距離 */
 const SMALLEST_SHOWN_DISTANCE: number = 5;
@@ -36,22 +36,22 @@ export function narrateEvents(events: readonly BattleEvent[], player: FighterId)
     : `相手の${labelOf(evaded.move)}をかわした！`;
 }
 
-/** 隠れていた相手の技の正体と、それで立ち位置がどう変わったか */
-export function narrateReveal({ before, after }: Reveal): string {
-  const sighted: TimelineSegment | undefined = after.opponent.timeline.findLast(
-    (segment: TimelineSegment): boolean => segment.kind === 'action' && !isMovementKind(segment.action),
-  );
-  if (sighted?.kind !== 'action') {
-    return '相手はこう動いていた';
+/** 前転ですれ違ったことを伝える。1フレーム前と比べて、すれ違っていなければnull */
+export function narratePassing(before: BattleObservation, after: BattleObservation): string | null {
+  const side: number = sideOfOpponent(after);
+  // ちょうど重なったフレームは、まだすれ違い終えていない
+  if (side === 0 || side === sideOfOpponent(before)) {
+    return null;
   }
-  switch (sighted.action) {
-    case 'rollForward':
-      return isOnOtherSide(before, after) ? '相手は前転で背後に回っていた！' : '相手は前転で近づいていた！';
-    case 'rollBack':
-      return '相手は後転で離れていた！';
-    default:
-      return `相手は${labelOf(sighted.action)}を出していた！`;
+  if (isRollingForward(after.opponent.timeline)) {
+    return '相手が前転で背後に回った！';
   }
+  return isRollingForward(after.self.timeline) ? '前転で相手の背後に回った！' : null;
+}
+
+function isRollingForward(timeline: readonly TimelineSegment[]): boolean {
+  const current: TimelineSegment | undefined = timeline.at(-1);
+  return current?.kind === 'action' && current.action === 'rollForward';
 }
 
 /** 攻撃がなぜ届かなかったか */
@@ -62,10 +62,6 @@ export function narrateWhiff({ move, distance, isBehind, opponentAction }: Whiff
   }
   const escape: string = opponentAction === 'back' ? '下がって' : opponentAction === 'rollBack' ? '後転で離れて' : '';
   return `${result}：相手は${escape}${toMeters(distance)}先にいた（届くのは${toMeters(attackSpecOf(move).reach)}）`;
-}
-
-function isOnOtherSide(before: BattleObservation, after: BattleObservation): boolean {
-  return sideOfOpponent(before) !== sideOfOpponent(after);
 }
 
 function sideOfOpponent({ self, opponent }: BattleObservation): number {

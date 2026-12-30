@@ -1,5 +1,13 @@
-import { REACTION_FRAMES, STAGE_HALF_WIDTH, actionSpecOf, phaseAt } from '../battle/index.ts';
-import type { AttackSpec, BattleObservation, FighterObservation, ForecastStep, TimelineSegment, Travel } from '../battle/index.ts';
+import { REACTION_FRAMES, STAGE_HALF_WIDTH, actionSpecOf, isMovementKind, phaseAt } from '../battle/index.ts';
+import type {
+  AttackSpec,
+  BattleObservation,
+  FighterObservation,
+  ForecastStep,
+  HiddenSegment,
+  TimelineSegment,
+  Travel,
+} from '../battle/index.ts';
 import { CanvasSurface } from './canvas-surface.ts';
 import { describeFreed } from './narration.ts';
 import { GHOST_LOOK, SILHOUETTE_LOOK, paintBladeTrail, paintFighter } from './fighter-painter.ts';
@@ -36,6 +44,8 @@ const TAG_HEIGHT: number = 18;
 const TAG_GAP: number = 4;
 const CAPTION_GAP: number = 14;
 const FREED_COLOR: string = '#23784a';
+/** 動けるようになったことを、時間を止めなくても読めるように出しておく長さ */
+const FREED_TAG_FRAMES: number = 14;
 /** 上の体力や番の表示が占める高さ。低い画面では1段に詰めて表示している */
 const HUD_BOTTOM: number = 74;
 const COMPACT_HUD_BOTTOM: number = 40;
@@ -48,12 +58,16 @@ interface Spark {
   readonly bornAt: number;
 }
 
-/** 動けるまでの残りか、動けるようになったことを、頭上に出す札 */
-interface RemainingTag {
-  readonly x: number;
-  readonly width: number;
+/** 今していることを、一目で分かるように言ったもの */
+interface Status {
   readonly text: string;
   readonly color: string;
+}
+
+/** 頭上に出す札 */
+interface StatusTag extends Status {
+  readonly x: number;
+  readonly width: number;
 }
 
 interface Camera {
@@ -78,8 +92,6 @@ export interface StageFrame {
   /** 予定どおりに動いた場合の行き先。動く順に並ぶ */
   readonly destinations: readonly Destination[];
   readonly now: number;
-  /** 相手だけを過去の時刻で見せるときの、その時刻。ふだんはtimeと同じ */
-  readonly opponentTime: number;
   readonly deltaSeconds: number;
 }
 
@@ -114,7 +126,7 @@ export class StageView {
     const { observation }: StageFrame = frame;
     const follow: number = 1 - Math.exp(-FOLLOW_SPEED * frame.deltaSeconds);
     this.#player.update(observation.self, observation.distance, frame.time, follow);
-    this.#cpu.update(observation.opponent, observation.distance, frame.opponentTime, follow);
+    this.#cpu.update(observation.opponent, observation.distance, frame.time, follow);
 
     this.#surface.beginFrame();
     const camera: Camera = this.#updateCamera(frame.destinations, follow * 0.5);
@@ -125,9 +137,9 @@ export class StageView {
     this.#drawFloor(context, camera);
     this.#drawReach(context, camera, frame);
     this.#drawGhosts(context, camera, frame.destinations);
-    this.#drawFighter(context, camera, observation.opponent, this.#cpu, CPU_LOOK, frame, frame.opponentTime);
-    this.#drawFighter(context, camera, observation.self, this.#player, PLAYER_LOOK, frame, frame.time);
-    this.#drawRemainingTags(context, camera, frame);
+    this.#drawFighter(context, camera, observation.opponent, this.#cpu, CPU_LOOK, frame);
+    this.#drawFighter(context, camera, observation.self, this.#player, PLAYER_LOOK, frame);
+    this.#drawStatusTags(context, camera, frame);
     this.#drawDestinationCaptions(context, camera, frame.destinations);
     this.#drawSparks(context, camera, frame.now);
     context.restore();
@@ -301,10 +313,9 @@ export class StageView {
     puppet: Puppet,
     look: FighterLook,
     frame: StageFrame,
-    time: number,
   ): void {
     const segment: TimelineSegment | undefined = fighter.isChoosing ? undefined : fighter.timeline.at(-1);
-    const elapsed: number = segment === undefined ? 0 : Math.max(0, time - segment.startFrame);
+    const elapsed: number = segment === undefined ? 0 : Math.max(0, frame.time - segment.startFrame);
     const band: BandKind | null = bandAt(segment, elapsed);
     const facing: number = facingOf(fighter, frame.observation);
     const screenX: number = this.#toScreenX(camera, puppet.x + puppet.lunge * facing);
@@ -336,17 +347,17 @@ export class StageView {
   }
 
   /** どちらが先に動けるかを、キャラを見たまま比べられるようにする */
-  #drawRemainingTags(context: CanvasRenderingContext2D, camera: Camera, { observation, time, opponentTime }: StageFrame): void {
+  #drawStatusTags(context: CanvasRenderingContext2D, camera: Camera, { observation, time }: StageFrame): void {
     if (observation.outcome !== null) {
       return;
     }
     context.font = `700 12px ${FONT_FAMILY}`;
     context.textAlign = 'center';
     context.textBaseline = 'middle';
-    const tags: readonly RemainingTag[] = [
-      this.#remainingTagOf(context, camera, observation.opponent, this.#cpu, opponentTime),
-      this.#remainingTagOf(context, camera, observation.self, this.#player, time),
-    ].filter((tag: RemainingTag | null): tag is RemainingTag => tag !== null);
+    const tags: readonly StatusTag[] = [
+      this.#statusTagOf(context, camera, observation.opponent, this.#cpu, time),
+      this.#statusTagOf(context, camera, observation.self, this.#player, time),
+    ].filter((tag: StatusTag | null): tag is StatusTag => tag !== null);
     const hudBottom: number = this.#surface.height < COMPACT_STAGE_HEIGHT ? COMPACT_HUD_BOTTOM : HUD_BOTTOM;
     const y: number = Math.max(hudBottom + TAG_HEIGHT / 2, camera.floorY - camera.scale * 1.62 - TAG_HEIGHT / 2);
     for (const { x, width, text, color } of spreadApart(tags, this.#surface.width)) {
@@ -359,28 +370,18 @@ export class StageView {
     }
   }
 
-  #remainingTagOf(
+  #statusTagOf(
     context: CanvasRenderingContext2D,
     camera: Camera,
     fighter: FighterObservation,
     puppet: Puppet,
     time: number,
-  ): RemainingTag | null {
-    const segment: TimelineSegment | undefined = fighter.timeline.at(-1);
-    if (segment === undefined || segment.kind === 'hidden') {
+  ): StatusTag | null {
+    const status: Status | null = statusOf(fighter, time);
+    if (status === null) {
       return null;
     }
-    const x: number = this.#toScreenX(camera, puppet.x);
-    if (fighter.isChoosing) {
-      const freed: string = describeFreed(segment);
-      return { x, width: context.measureText(freed).width + 12, text: freed, color: FREED_COLOR };
-    }
-    const band: BandKind | null = bandAt(segment, time - segment.startFrame);
-    if (band !== 'recovery' && band !== 'stun' && band !== 'turn') {
-      return null;
-    }
-    const text: string = `${BAND_LABELS[band]} あと${Math.ceil(segment.endFrame - time)}F`;
-    return { x, width: context.measureText(text).width + 12, text, color: BAND_COLORS[band] };
+    return { ...status, x: this.#toScreenX(camera, puppet.x), width: context.measureText(status.text).width + 12 };
   }
 
   /** 正体が見えるまでの残り時間を、輪の減り方で示す */
@@ -443,8 +444,8 @@ export class StageView {
 }
 
 /** 密着していても両方の札が読めるように、重なるぶんだけ左右へ離す */
-function spreadApart(tags: readonly RemainingTag[], stageWidth: number): readonly RemainingTag[] {
-  const [left, right]: readonly RemainingTag[] = tags.toSorted((a: RemainingTag, b: RemainingTag): number => a.x - b.x);
+function spreadApart(tags: readonly StatusTag[], stageWidth: number): readonly StatusTag[] {
+  const [left, right]: readonly StatusTag[] = tags.toSorted((a: StatusTag, b: StatusTag): number => a.x - b.x);
   if (left === undefined || right === undefined) {
     return tags;
   }
@@ -496,6 +497,38 @@ function swingPosesOf(segment: TimelineSegment | undefined, elapsed: number): re
     const age: number = TRAIL_FRAMES * (1 - index / (TRAIL_SAMPLES - 1));
     return poseOfAction(action, Math.max(0, elapsed - age), total);
   });
+}
+
+/** 技の名前、動けるまでの残り、動けるようになったことのうち、今伝えるべきもの。なければnull */
+function statusOf({ timeline, isChoosing }: FighterObservation, time: number): Status | null {
+  const segment: TimelineSegment | undefined = timeline.at(-1);
+  if (segment === undefined || segment.kind === 'hidden') {
+    return null;
+  }
+  if (isChoosing) {
+    return { text: describeFreed(segment), color: FREED_COLOR };
+  }
+  const finished: TimelineSegment | undefined = timeline.at(-2);
+  const isMoving: boolean = segment.kind === 'action' && isMovementKind(segment.action);
+  // 次の技がもう始まっていれば、何を出したのかの方を伝える
+  if (isMoving && finished !== undefined && isJustFreedFrom(finished, time)) {
+    return { text: describeFreed(finished), color: FREED_COLOR };
+  }
+  const band: BandKind | null = bandAt(segment, time - segment.startFrame);
+  if (band === 'recovery' || band === 'stun' || band === 'turn') {
+    return { text: `${BAND_LABELS[band]} あと${Math.ceil(segment.endFrame - time)}F`, color: BAND_COLORS[band] };
+  }
+  return segment.kind === 'action' && band !== null && !isMoving
+    ? { text: actionSpecOf(segment.action).label, color: BAND_COLORS[band] }
+    : null;
+}
+
+/** 歩きや待ちは続けて何度も終わるので、技・のけぞり・振り向きが終わったときだけを数える */
+function isJustFreedFrom(finished: TimelineSegment, time: number): finished is Exclude<TimelineSegment, HiddenSegment> {
+  if (finished.kind === 'hidden' || finished.isInterrupted || time - finished.endFrame >= FREED_TAG_FRAMES) {
+    return false;
+  }
+  return finished.kind !== 'action' || !isMovementKind(finished.action);
 }
 
 function bandAt(segment: TimelineSegment | undefined, elapsed: number): BandKind | null {

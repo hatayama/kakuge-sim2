@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Match } from '../match/index.ts';
-import type { MatchUpdate, Whiff } from '../match/index.ts';
-import type { Travel } from '../battle/index.ts';
-import { describeTravel, narrateReveal, narrateWhiff, summarizeTravel } from './narration.ts';
+import type { Footage, Whiff } from '../match/index.ts';
+import type { ActionKind, Travel } from '../battle/index.ts';
+import { describeTravel, narratePassing, narrateWhiff, summarizeTravel } from './narration.ts';
 
 describe('空振りの理由', () => {
   const near: Whiff = { move: 'small', distance: 120, isBehind: false, opponentAction: 'wait' };
@@ -44,17 +44,25 @@ describe('行き先の説明', () => {
   });
 });
 
-describe('見えていなかった動きの説明', () => {
-  /** 技の名前だけでなく、背後に回られたことまで伝わることを確かめる */
-  it('すれ違う前転は、背後に回ったと伝える', () => {
-    // CPUが歩いて近づき、28F目に前転を始める乱数
-    const match: Match = new Match((): number => 0.5);
-    match.add('large');
-    match.run();
-    let update: MatchUpdate = match.advance(300);
-    while (update.reveal === null && !match.isPlayerTurn) {
-      update = match.advance(300);
+describe('すれ違いの説明', () => {
+  /** どちらが回り込んだのかを取り違えると、次に何をすべきかも逆になる */
+  it.each<[string, ActionKind, string]>([
+    ['相手の前転', 'wait', '相手が前転で背後に回った！'],
+    ['自分の前転', 'rollForward', '前転で相手の背後に回った！'],
+  ])('%sですれ違ったフレームで、1回だけ伝える', (_name: string, action: ActionKind, text: string) => {
+    // 0.5はCPUが28F目に前転を始め、0はCPUが待ち続ける乱数
+    const match: Match = new Match((): number => (action === 'wait' ? 0.5 : 0));
+    match.add(action);
+    match.resize(0, 60);
+    const footage: Footage | null = match.run();
+    if (footage === null) {
+      throw new Error('nothing was planned');
     }
-    expect(update.reveal === null ? null : narrateReveal(update.reveal)).toBe('相手は前転で背後に回っていた！');
+    const messages: string[] = [];
+    for (let frame: number = footage.from + 1; frame <= footage.to; frame++) {
+      const message: string | null = narratePassing(footage.sceneAt(frame - 1), footage.sceneAt(frame));
+      messages.push(...(message === null ? [] : [message]));
+    }
+    expect(messages).toEqual([text]);
   });
 });
