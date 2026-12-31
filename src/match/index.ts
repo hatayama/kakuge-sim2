@@ -36,8 +36,9 @@ export interface PlanItem {
  * プレイヤーとCPUの1試合。
  *
  * 使い方: add()などで予定を組み、run()で実行すると、次に予定を組めるようになるまで一気に進む。
+ * 予定を組まずに1つだけ動くなら、perform()だけでよい。
  * 進むのは、予定が尽きるか、相手の技が見えるか、斬り合いが起きて、次に動きを変えられる時まで。
- * 画面には、run()の返す記録を時間をかけて流す。流し終えるまで、observe()やplanは先の時刻のものになっている。
+ * 画面には、run()やperform()の返す記録を時間をかけて流す。流し終えるまで、observe()やplanは先の時刻のものになっている。
  * CPUの番は自動で処理され、CPUにプレイヤーの予定は伝わらない。randomは0以上1未満を返す関数。
  */
 export class Match {
@@ -108,6 +109,11 @@ export class Match {
     return this.#battle.forecast(PLAYER, plan, this.#effectiveRunningFrames()).at(-1) ?? null;
   }
 
+  /** actionをperform()した場合の見込み */
+  forecastPerforming(action: ActionKind): ForecastStep | null {
+    return this.#battle.forecast(PLAYER, [defaultChoiceOf(action)], this.#runningMovement()?.elapsed ?? null).at(-1) ?? null;
+  }
+
   /** 予定の最後に足す */
   add(action: ActionKind): void {
     if (this.#isPlayerTurn) {
@@ -174,6 +180,13 @@ export class Match {
       this.#step();
     }
     return new Footage(start, this.observe(), this.#moments.slice());
+  }
+
+  /** 予定と、続けている途中の待つ・歩くをやめて、actionだけをすぐに実行する。選べる番でなければ何もせずにnullを返す */
+  perform(action: ActionKind): Footage | null {
+    this.clear();
+    this.add(action);
+    return this.run();
   }
 
   #step(): void {

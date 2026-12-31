@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TURN_FRAMES } from '../battle/index.ts';
+import { MOVEMENT_RECOVERY, TURN_FRAMES } from '../battle/index.ts';
 import type { ActionKind, TimelineSegment } from '../battle/index.ts';
 import { Match } from './index.ts';
 import type { Footage, PlanItem } from './index.ts';
@@ -91,6 +91,35 @@ describe('予定を組む', () => {
   it('行き先は、予定と同じ順に並ぶ', () => {
     const match: Match = matchWith(ALWAYS_WAIT, 'back', 'small', 'rollBack');
     expect(match.travels()).toMatchObject([{ from: -160, to: -200 }, null, { from: -200, to: -360 }]);
+  });
+});
+
+describe('すぐに動く', () => {
+  /** 並べてあった予定が残っていると、押した行動が後回しになってしまう */
+  it('予定を捨てて、その行動だけを実行する', () => {
+    const match: Match = matchWith(ALWAYS_WAIT, 'back', 'large');
+    expect(match.perform('spotDodge')?.to).toBe(22);
+    expect(match.observe().self.timeline).toMatchObject([{ action: 'spotDodge' }]);
+    expect(match.plan).toEqual([]);
+  });
+
+  /** 途中の待ちを切り上げた隙と、背後に回られた分の振り向きのあとに、押した行動が始まる */
+  it('途中の待ちを切り上げてから動き、見込みもその時刻になる', () => {
+    const match: Match = matchWith(ROLL_AT_28, 'wait');
+    match.resize(0, 60);
+    play(match);
+    const forecastStart: number | undefined = match.forecastPerforming('small')?.startFrame;
+    expect(match.observe().frame).toBe(48);
+    expect(forecastStart).toBe(48 + MOVEMENT_RECOVERY + TURN_FRAMES);
+    match.perform('small');
+    expect(match.observe().self.timeline.at(-1)).toMatchObject({ action: 'small', startFrame: forecastStart });
+  });
+
+  /** 見込みを調べただけで、待ちが切り上がったり予定が消えたりしない */
+  it('見込みを調べても、予定は変わらない', () => {
+    const match: Match = matchWith(ALWAYS_WAIT, 'forward', 'small');
+    expect(match.forecastPerforming('large')?.startFrame).toBe(0);
+    expect(actionsOf(match)).toEqual(['forward', 'small']);
   });
 });
 
