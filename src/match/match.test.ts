@@ -123,6 +123,52 @@ describe('すぐに動く', () => {
   });
 });
 
+describe('何F後に出すか', () => {
+  /** 指定した時刻ちょうどに振り始める。待つの隙の3Fも、その中に含む */
+  it.each([4, 20, 60])('%dF後を選ぶと、ちょうどその時刻に出す', (delay: number) => {
+    const match: Match = new Match(ALWAYS_WAIT);
+    expect(match.forecastPerforming('large', { delay, length: 10 })?.startFrame).toBe(delay);
+    match.perform('large', { delay, length: 10 });
+    expect(match.observe().self.timeline).toMatchObject([{ action: 'wait' }, { action: 'large', startFrame: delay }]);
+  });
+
+  /** 途中の待ちや歩きを切り上げる隙の分だけ、遅れてしまわないことを確かめる */
+  it.each([['wait', 0.5], ['forward', 0.55]] as const)('途中の「%s」から選んでも、止まった時刻から数える', (running: ActionKind, value: number) => {
+    const match: Match = matchWith((): number => value, running);
+    match.resize(0, 60);
+    play(match);
+    expect(match.observe()).toMatchObject({ frame: 48, runningMovement: { action: running } });
+    const immediate: number = match.forecastPerforming('spotDodge')?.startFrame ?? 0;
+    const delayed: number = match.forecastPerforming('spotDodge', { delay: 20, length: 10 })?.startFrame ?? 0;
+    expect(delayed - immediate).toBe(20 - MOVEMENT_RECOVERY);
+  });
+
+  /** 待つ・歩くには、出すまでの時間ではなく長さを使う */
+  it('待つ・歩くは、すぐに始めて、選んだ長さだけ続ける', () => {
+    const match: Match = new Match(ALWAYS_WAIT);
+    match.perform('back', { delay: 20, length: 25 });
+    expect(match.observe().self.timeline).toMatchObject([{ action: 'back', startFrame: 0, endFrame: 25 + MOVEMENT_RECOVERY }]);
+  });
+
+  /** 出す前に相手の技が見えたら、出さずに選び直せる */
+  it('出すまでに相手の技が見えたら、まだ出さずに止まる', () => {
+    const match: Match = new Match(ROLL_AT_28);
+    match.perform('large', { delay: 60, length: 10 });
+    expect(match.observe().frame).toBe(48);
+    expect(match.pauseReason).toBe('sighted');
+    expect(match.pendingAction).toBe('large');
+    match.perform('spotDodge');
+    expect(match.pendingAction).toBeNull();
+  });
+
+  /** 作れない時間を黙って丸めると、画面の数字と違う時刻に出てしまう */
+  it.each([1, 3, -1, 61, 4.5])('作れない時間（%dF後）は受け付けず、何も進めない', (delay: number) => {
+    const match: Match = new Match(ALWAYS_WAIT);
+    expect(() => match.perform('large', { delay, length: 10 })).toThrow(RangeError);
+    expect(match.observe().frame).toBe(0);
+  });
+});
+
 describe('途中で止まる', () => {
   /** 反応できる20F後に止まり、そこから切り上げて予定を組み直せることを確かめる */
   it('待っている途中で相手の技が見えると止まり、切り上げられる', () => {

@@ -1,6 +1,6 @@
 import { MOVEMENT_RECOVERY, actionSpecOf } from '../battle/index.ts';
 import type { ActionKind, ActionSpec, AttackForecast, ForecastStep } from '../battle/index.ts';
-import { DEFAULT_MOVEMENT_FRAMES } from '../match/index.ts';
+import type { Timing } from '../match/index.ts';
 import { createElement, isDialogOpen, setText } from './dom.ts';
 import { summarizeTravel } from './narration.ts';
 
@@ -24,8 +24,8 @@ export interface ActionPanelState {
   readonly advised: ActionKind | null;
   /** 押されて、今動いているもの */
   readonly performed: ActionKind | null;
-  /** 待つ・歩くの長さを、あとから変えられるか */
-  readonly isStretchable: boolean;
+  /** 押すとすぐに動くときの、時間の決め方。あとから直せる予定に並べるだけならnull */
+  readonly timing: Timing | null;
 }
 
 const MOVEMENTS: readonly ActionKind[] = ['back', 'wait', 'forward'];
@@ -52,13 +52,13 @@ export class ActionPanel {
     window.addEventListener('keydown', (event: KeyboardEvent): void => this.#chooseByKey(event));
   }
 
-  update({ forecastOf, advised, performed, isStretchable }: ActionPanelState): void {
+  update({ forecastOf, advised, performed, timing }: ActionPanelState): void {
     this.#isEnabled = forecastOf !== null;
     for (const { kind, element, badge, detail, travel } of this.#buttons) {
       element.setAttribute('aria-disabled', String(!this.#isEnabled));
       element.classList.toggle('action--advised', kind === advised);
       element.classList.toggle('action--performed', kind === performed);
-      setText(detail, describe(actionSpecOf(kind), isStretchable));
+      setText(detail, describe(actionSpecOf(kind), timing));
       const step: ForecastStep | null = forecastOf?.(kind) ?? null;
       const forecast: AttackForecast | null = step?.attack ?? null;
       const isShort: boolean = forecast !== null && forecast.hitFrame === null;
@@ -110,14 +110,17 @@ export class ActionPanel {
   }
 }
 
-function describe(spec: ActionSpec, isStretchable: boolean): string {
+function describe(spec: ActionSpec, timing: Timing | null): string {
+  if (spec.total !== null && timing !== null && timing.delay > 0) {
+    return `${timing.delay}F後に出す\n全体${spec.total}F`;
+  }
   if (spec.attack !== null) {
     return `発生${spec.attack.active.first}F・${(spec.attack.reach / 100).toFixed(1)}m\n全体${spec.total}F`;
   }
   if (spec.invincible !== null) {
     return `無敵${spec.invincible.first}〜${spec.invincible.last}F\n全体${spec.total}F`;
   }
-  return `${isStretchable ? '長さ自由' : `${DEFAULT_MOVEMENT_FRAMES}F`}\n＋隙${MOVEMENT_RECOVERY}F`;
+  return `${timing === null ? '長さ自由' : `${timing.length}F`}\n＋隙${MOVEMENT_RECOVERY}F`;
 }
 
 function badgeOf({ hitFrame, isSure, isRisky }: AttackForecast): string {

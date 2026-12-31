@@ -1,10 +1,7 @@
 import { actionSpecOf, isMovement, totalFramesOf } from '../battle/index.ts';
 import type { PlanItem } from '../match/index.ts';
 import { createElement } from './dom.ts';
-
-/** 押しっぱなしで、続けて長さを変え始めるまでの時間と、その間隔 */
-const HOLD_DELAY_MS: number = 350;
-const HOLD_INTERVAL_MS: number = 55;
+import { createButton, repeatWhileHeld } from './hold-button.ts';
 
 export interface PlanBarHandlers {
   readonly onStretch: (delta: number) => void;
@@ -70,41 +67,4 @@ export class PlanBar {
     // 続けている途中のものは取り消せず、今すぐ止まることしかできない
     this.#remove.textContent = elapsed === null ? '削除' : '止まる';
   }
-}
-
-function createButton(className: string, text: string, label: string): HTMLButtonElement {
-  const button: HTMLButtonElement = createElement('button', className, text);
-  button.type = 'button';
-  if (label !== '') {
-    button.setAttribute('aria-label', label);
-  }
-  return button;
-}
-
-/** 押している間、くり返し実行する。長い待ちを、何十回も押さずに作れるようにする */
-function repeatWhileHeld(button: HTMLButtonElement, action: () => void): void {
-  let timer: number | undefined;
-  const stop = (): void => window.clearTimeout(timer);
-  const repeat = (): void => {
-    action();
-    timer = window.setTimeout(repeat, HOLD_INTERVAL_MS);
-  };
-  button.addEventListener('pointerdown', (event: PointerEvent): void => {
-    if (event.button !== 0 || button.disabled) {
-      return;
-    }
-    stop();
-    action();
-    timer = window.setTimeout(repeat, HOLD_DELAY_MS);
-  });
-  for (const type of ['pointerup', 'pointerleave', 'pointercancel'] as const) {
-    button.addEventListener(type, stop);
-  }
-  // 指やマウスの分は押した瞬間に済ませているので、キーボードで押された分だけを受け付ける
-  button.addEventListener('click', (event: MouseEvent): void => {
-    if (event.detail === 0) {
-      action();
-    }
-  });
-  button.addEventListener('contextmenu', (event: Event): void => event.preventDefault());
 }

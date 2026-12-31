@@ -13,7 +13,7 @@ import type {
   Travel,
 } from '../battle/index.ts';
 import type { Advice, AdviceReason } from '../coach/index.ts';
-import type { Whiff } from '../match/index.ts';
+import type { PauseReason, Whiff } from '../match/index.ts';
 
 /** 0.1m刻みで表示すると、0.0mになってしまう距離 */
 const SMALLEST_SHOWN_DISTANCE: number = 5;
@@ -115,6 +115,17 @@ export function describeOpponent({ self, opponent, frame }: BattleObservation): 
     return '相手の動きを読め';
   }
   return `相手の${nameOf(current)}は残り${current.endFrame - frame}F`;
+}
+
+/** 押してもすぐには出ないので、待っている間に何が起きるのか */
+export function describeDelay(kind: ActionKind, delay: number): string {
+  return `${delay}F後に${labelOf(kind)}を出す`;
+}
+
+/** 出すまでの間に止まり、押した行動がまだ出ていないこと */
+export function describePending(kind: ActionKind, reason: PauseReason): string {
+  const cause: string = reason === 'sighted' ? '相手の技が見えた' : '斬られた';
+  return `${cause}：${labelOf(kind)}は出していない。選び直せる`;
 }
 
 /** おすすめの行動を、理由と合わせて1行にする */

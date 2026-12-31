@@ -1,4 +1,4 @@
-import { Battle, MAX_MOVEMENT_FRAMES, isMovement, isMovementKind } from '../battle/index.ts';
+import { Battle, MAX_MOVEMENT_FRAMES, MOVEMENT_RECOVERY, isMovement, isMovementKind } from '../battle/index.ts';
 import type {
   ActionKind,
   BattleEvent,
@@ -14,14 +14,15 @@ import type {
 import { chooseCpuAction, shouldCpuCutShort } from '../cpu/index.ts';
 import { Footage } from './footage.ts';
 import type { Moment } from './footage.ts';
+import { DEFAULT_TIMING, isPossibleDelay } from './timing.ts';
+import type { Timing } from './timing.ts';
 
 export type { Footage, News, Whiff } from './footage.ts';
+export { DEFAULT_TIMING, stepDelay, stepLength } from './timing.ts';
+export type { Timing } from './timing.ts';
 
 export const PLAYER: FighterId = 'p1';
 const CPU: FighterId = 'p2';
-/** 予定に置いた直後の、待つ・歩くの長さ */
-export const DEFAULT_MOVEMENT_FRAMES: number = 10;
-
 /** 時間が止まって、予定を組み直せるようになった理由 */
 export type PauseReason = 'empty' | 'sighted' | 'landed' | 'struck';
 
@@ -30,6 +31,13 @@ export interface PlanItem {
   readonly choice: Choice;
   /** 続けている途中なら、すでに過ぎた長さ。まだ始まっていなければnull */
   readonly elapsed: number | null;
+}
+
+/** 途中の待つ・歩くをどうして、そのあとに何をするか */
+interface Order {
+  /** 途中の待つ・歩くを、合わせて何フレームにするか。途中でなければnull */
+  readonly runningFrames: number | null;
+  readonly queue: readonly Choice[];
 }
 
 /**
@@ -81,6 +89,11 @@ export class Match {
     return [{ choice, elapsed: running.elapsed }, ...queued];
   }
 
+  /** 出す前に止まったために、まだ始まっていない行動。なければnull */
+  get pendingAction(): ActionKind | null {
+    return this.#queue.at(-1)?.action ?? null;
+  }
+
   /** 実行できる予定があるか */
   get canRun(): boolean {
     return this.#isPlayerTurn && this.plan.length > 0;
@@ -110,8 +123,9 @@ export class Match {
   }
 
   /** actionをperform()した場合の見込み */
-  forecastPerforming(action: ActionKind): ForecastStep | null {
-    return this.#battle.forecast(PLAYER, [defaultChoiceOf(action)], this.#runningMovement()?.elapsed ?? null).at(-1) ?? null;
+  forecastPerforming(action: ActionKind, timing: Timing = DEFAULT_TIMING): ForecastStep | null {
+    const { runningFrames, queue }: Order = this.#orderOf(action, timing);
+    return this.#battle.forecast(PLAYER, queue, runningFrames).at(-1) ?? null;
   }
 
   /** 予定の最後に足す */
@@ -182,11 +196,40 @@ export class Match {
     return new Footage(start, this.observe(), this.#moments.slice());
   }
 
-  /** 予定と、続けている途中の待つ・歩くをやめて、actionだけをすぐに実行する。選べる番でなければ何もせずにnullを返す */
-  perform(action: ActionKind): Footage | null {
-    this.clear();
-    this.add(action);
+  /**
+   * 組んである予定をやめて、actionだけを実行する。選べる番でなければ何もせずにnullを返す。
+   * 出すまで間を空けている途中に相手の技が見えると、出さずに止まり、pendingActionに残る。
+   */
+  perform(action: ActionKind, timing: Timing = DEFAULT_TIMING): Footage | null {
+    const { runningFrames, queue }: Order = this.#orderOf(action, timing);
+    if (!this.#isPlayerTurn) {
+      return null;
+    }
+    this.#runningFrames = runningFrames;
+    this.#queue = queue;
     return this.run();
+  }
+
+  #orderOf(action: ActionKind, { delay, length }: Timing): Order {
+    if (!isPossibleDelay(delay)) {
+      throw new RangeError(`cannot act after ${delay} frames`);
+    }
+    const running: RunningMovement | null = this.#runningMovement();
+    const elapsed: number | null = running?.elapsed ?? null;
+    if (isMovementKind(action)) {
+      return { runningFrames: elapsed, queue: [{ action, frames: length }] };
+    }
+    if (delay === 0) {
+      return { runningFrames: elapsed, queue: [{ action }] };
+    }
+    const extended: number = (elapsed ?? 0) + delay - MOVEMENT_RECOVERY;
+    if (running?.action === 'wait' && extended <= MAX_MOVEMENT_FRAMES) {
+      return { runningFrames: extended, queue: [{ action }] };
+    }
+    // 途中の歩きは切り上げた隙も過ぎてから待ち始めるので、その分を引く。引ききれないほど短いときだけ、少し遅れる
+    const cutGap: number = running === null ? 0 : MOVEMENT_RECOVERY;
+    const frames: number = Math.max(1, delay - MOVEMENT_RECOVERY - cutGap);
+    return { runningFrames: elapsed, queue: [{ action: 'wait', frames }, { action }] };
   }
 
   #step(): void {
@@ -264,7 +307,7 @@ function countSighted({ opponent }: BattleObservation): number {
 }
 
 function defaultChoiceOf(action: ActionKind): Choice {
-  return isMovementKind(action) ? { action, frames: DEFAULT_MOVEMENT_FRAMES } : { action };
+  return isMovementKind(action) ? { action, frames: DEFAULT_TIMING.length } : { action };
 }
 
 function newsOf(events: readonly BattleEvent[]): PauseReason | null {

@@ -1,8 +1,9 @@
 import { adviseNext, findWinningMatch } from '../coach/index.ts';
 import type { Advice } from '../coach/index.ts';
+import { TURN_FRAMES, isMovementKind } from '../battle/index.ts';
 import type { ActionKind, AttackKind, BattleEvent, BattleObservation, ForecastStep, HitEvent, Travel } from '../battle/index.ts';
-import { Match, PLAYER } from '../match/index.ts';
-import type { Footage, News, PlanItem } from '../match/index.ts';
+import { DEFAULT_TIMING, Match, PLAYER } from '../match/index.ts';
+import type { Footage, News, PlanItem, Timing } from '../match/index.ts';
 import { ActionPanel } from './action-panel.ts';
 import { summarizeDefeat } from './defeat-summary.ts';
 import type { SufferedHit } from './defeat-summary.ts';
@@ -12,7 +13,7 @@ import { explainSufferedHit } from './hit-explanation.ts';
 import type { ClashFocus, HitExplanation } from './hit-explanation.ts';
 import { Hud } from './hud.ts';
 import type { Caption } from './hud.ts';
-import { describeAdvice, describeOpponent, describeOutcome, describeTravel, narrateEvents, narratePassing, narrateWhiff } from './narration.ts';
+import { describeAdvice, describeDelay, describeOpponent, describeOutcome, describePending, describeTravel, narrateEvents, narratePassing, narrateWhiff } from './narration.ts';
 import { PlanBar } from './plan-bar.ts';
 import type { PlanView } from './plan-layout.ts';
 import { ResultPanel } from './result-panel.ts';
@@ -23,6 +24,8 @@ import type { Destination } from './stage-view.ts';
 import { BAND_COLORS, BAND_LABELS } from './theme.ts';
 import type { BandKind } from './theme.ts';
 import { TimelineView } from './timeline-view.ts';
+import type { DelayView } from './timeline-view.ts';
+import { TimingDials } from './timing-dials.ts';
 import { Toolbar } from './toolbar.ts';
 
 const FRAMES_PER_SECOND: number = 60;
@@ -57,6 +60,7 @@ class Game {
   readonly #hud: Hud;
   readonly #panel: ActionPanel;
   readonly #planBar: PlanBar;
+  readonly #dials: TimingDials;
   readonly #toolbar: Toolbar;
   readonly #result: ResultPanel = new ResultPanel({
     onRetry: (): void => this.#restart(),
@@ -68,6 +72,8 @@ class Game {
   #selected: number | null = null;
   /** 押してすぐ始まった、今流している行動 */
   #performed: ActionKind | null = null;
+  /** 次に押す行動の、時間の決め方 */
+  #timing: Timing = DEFAULT_TIMING;
   /** お手本を見せている間だけある */
   #demo: DemoPacer | null = null;
   #frozenUntil: number = 0;
@@ -102,6 +108,10 @@ class Game {
       onSwap: (offset: 1 | -1): void => this.#swapSelected(offset),
       onRemove: (): void => this.#removeSelected(),
       onRun: (): void => this.#run(),
+    });
+    this.#dials = new TimingDials(stageArea, (step: (timing: Timing) => Timing): void => {
+      this.#timing = step(this.#timing);
+      this.#promptFirstAction();
     });
     this.#toolbar = new Toolbar(stageArea, root, this.#settings, {
       onDemo: (): void => this.#startDemo(),
@@ -173,7 +183,7 @@ class Game {
     }
     const advice: Advice = adviseNext(this.#match);
     if (this.#demo.isReady(advice.reason, now)) {
-      this.#perform(advice.action);
+      this.#perform(advice.action, DEFAULT_TIMING);
     }
     // 動き始めても、起きたことの一言に替わるまでは理由を残す
     this.#hud.say(describeAdvice(advice), now);
@@ -183,6 +193,10 @@ class Game {
   #beginPlanning(): void {
     this.#performed = null;
     this.#selected = !this.#isInstant && this.#match.plan.length > 0 ? 0 : null;
+    const pending: ActionKind | null = this.#match.pendingAction;
+    if (this.#isInstant && pending !== null && !this.#match.isFinished) {
+      this.#hud.prompt(describePending(pending, this.#match.pauseReason));
+    }
   }
 
   /** 押した行動をすぐに始めるか。お手本は、設定に関わらずこちらで見せる */
@@ -195,16 +209,21 @@ class Game {
       return;
     }
     if (this.#isInstant) {
-      this.#perform(kind);
+      this.#perform(kind, this.#timing);
       return;
     }
     this.#match.add(kind);
     this.#selected = this.#match.plan.length - 1;
   }
 
-  #perform(kind: ActionKind): void {
-    this.#play(this.#match.perform(kind));
+  /** 戻し忘れて次の攻撃まで遅れないように、出すまでの時間は1回ごとに0へ戻す */
+  #perform(kind: ActionKind, timing: Timing): void {
+    this.#play(this.#match.perform(kind, timing));
     this.#performed = kind;
+    if (timing.delay > 0 && !isMovementKind(kind)) {
+      this.#hud.prompt(describeDelay(kind, timing.delay));
+    }
+    this.#timing = { ...this.#timing, delay: DEFAULT_TIMING.delay };
   }
 
   #stretchSelected(delta: number): void {
@@ -336,7 +355,9 @@ class Game {
       playback === null ? this.#match.observe() : playback.footage.sceneAt(Math.floor(playback.cursor));
     const time: number = playback?.cursor ?? observation.frame;
     const isInstant: boolean = this.#isInstant;
-    const isGuided: boolean = isInstant && (this.#demo !== null || this.#settings.isGuided);
+    // おすすめはすぐに出す場合のものなので、時間をずらして出そうとしている間は勧めない
+    const isDelayed: boolean = this.#demo === null && this.#timing.delay > 0;
+    const isGuided: boolean = isInstant && (this.#demo !== null || (this.#settings.isGuided && !isDelayed));
     const advice: Advice | null = isPlanning && isGuided ? adviseNext(this.#match) : null;
     const advised: ForecastStep | null = advice === null ? null : this.#match.forecastPerforming(advice.action);
     const plan: PlanView | null = isPlanning && !isInstant
@@ -347,7 +368,12 @@ class Game {
       forecastOf: isPlanning ? this.#forecasterFor(isInstant) : null,
       advised: advice?.action ?? null,
       performed: this.#performed,
-      isStretchable: !isInstant,
+      timing: isInstant ? this.#shownTiming : null,
+    });
+    this.#dials.update({
+      // 斬られた理由の下に隠れたまま押されて、数字が変わってしまうのを防ぐ
+      isShown: isInstant && this.#demo === null && this.#lessonFocus === null && !this.#match.isFinished,
+      timing: this.#timing,
     });
     this.#planBar.update({
       isShown: !isInstant,
@@ -365,7 +391,8 @@ class Game {
       deltaSeconds,
     });
     this.#timeline.draw({
-      observation, time, plan, hint: isPlanning ? this.#timelineHint(observation) : null, focus: this.#lessonFocus, deltaSeconds,
+      observation, time, plan, hint: isPlanning ? this.#timelineHint(observation) : null,
+      delay: isPlanning && isInstant && isDelayed ? this.#delayView(observation.frame) : null, focus: this.#lessonFocus, deltaSeconds,
     });
     this.#hud.update({ observation, caption: this.#captionFor(observation, isPlanning, advice), now });
     this.#hud.setLessonDismissible(this.#demo === null && now >= this.#frozenUntil);
@@ -374,12 +401,28 @@ class Game {
 
   #forecasterFor(isInstant: boolean): (kind: ActionKind) => ForecastStep | null {
     return (kind: ActionKind): ForecastStep | null =>
-      isInstant ? this.#match.forecastPerforming(kind) : this.#match.forecastAdding(kind);
+      isInstant ? this.#match.forecastPerforming(kind, this.#shownTiming) : this.#match.forecastAdding(kind);
+  }
+
+  /** お手本は、自分で変えた数字に関わらず、すぐに出す */
+  get #shownTiming(): Timing {
+    return this.#demo === null ? this.#timing : DEFAULT_TIMING;
+  }
+
+  /** 攻撃や回避を押したら、どの時刻に出るか。どれを押しても同じ */
+  #delayView(now: number): DelayView | null {
+    const startsAt: number | undefined = this.#match.forecastPerforming('spotDodge', this.#timing)?.startFrame;
+    if (startsAt === undefined) {
+      return null;
+    }
+    // 歩きを切り上げた直後は3Fまでなら振り向きがなくても遅れるので、それより長いときだけ振り向きとみなす
+    const isTurning: boolean = startsAt - now - this.#timing.delay >= TURN_FRAMES;
+    return { startsAt, turn: isTurning ? TURN_FRAMES : 0 };
   }
 
   /** 続けている途中の待つ・歩くの帯があるときは、重なるので書かない */
   #timelineHint({ runningMovement }: BattleObservation): string | null {
-    if (runningMovement !== null) {
+    if (runningMovement !== null || (this.#isInstant && this.#timing.delay > 0)) {
       return null;
     }
     if (this.#isInstant) {
@@ -400,6 +443,9 @@ class Game {
     }
     if (!isPlanning) {
       return { text: '進行中', tone: 'plain' };
+    }
+    if (this.#isInstant && this.#timing.delay > 0) {
+      return { text: `${this.#timing.delay}F後に出す攻撃・回避を押す`, tone: 'mine' };
     }
     const situation: string = advice === null ? describeOpponent(observation) : describeAdvice(advice);
     return { text: this.#isInstant ? situation : `予定を組もう：${situation}`, tone: 'mine' };
@@ -447,16 +493,21 @@ class Game {
     this.#performed = null;
     this.#playback = null;
     this.#sufferedHits = [];
+    this.#timing = { ...this.#timing, delay: DEFAULT_TIMING.delay };
     this.#frozenUntil = 0;
     this.#stage.reset();
     this.#hud.clearMessage();
     this.#endLesson();
   }
 
-  /** 何を押せば始まるのかを、最初に動くまで出し続ける */
+  /** 何を押せば始まるのかを、最初に動くまで出し続ける。もう始まっていれば何もしない */
   #promptFirstAction(): void {
+    if (this.#demo !== null || this.#playback !== null || this.#match.observe().frame > 0) {
+      return;
+    }
     if (!this.#settings.isPlanned) {
-      this.#hud.prompt(this.#settings.isGuided ? '光っているボタンを押すと、始まる' : '行動のボタンを押すと、始まる');
+      const isLit: boolean = this.#settings.isGuided && this.#timing.delay === 0;
+      this.#hud.prompt(isLit ? '光っているボタンを押すと、始まる' : '行動のボタンを押すと、始まる');
       return;
     }
     this.#hud.prompt('行動のボタンを押してから「実行」で、始まる');
@@ -469,10 +520,7 @@ class Game {
     if (this.#isInstant) {
       this.#match.clear();
     }
-    const isUntouched: boolean = this.#playback === null && this.#match.observe().frame === 0;
-    if (isUntouched && this.#demo === null) {
-      this.#promptFirstAction();
-    }
+    this.#promptFirstAction();
   }
 }
 

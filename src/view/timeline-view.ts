@@ -61,6 +61,13 @@ interface Drag {
   readonly startFrames: number;
 }
 
+/** 次に押す行動を、いつ出すか */
+export interface DelayView {
+  readonly startsAt: number;
+  /** startsAtの直前に挟まる振り向きの長さ。なければ0 */
+  readonly turn: number;
+}
+
 export interface TimelineHandlers {
   /** 予定が触られた。帯のない所ならnull */
   readonly onSelect: (index: number | null) => void;
@@ -75,6 +82,8 @@ export interface TimelineFrame {
   readonly plan: PlanView | null;
   /** 自分の段の、これからの所に書く案内 */
   readonly hint: string | null;
+  /** 時間をずらして出すときの、押してから出すまで */
+  readonly delay: DelayView | null;
   /** 斬られた理由として見比べる2つの行動 */
   readonly focus: ClashFocus | null;
   readonly deltaSeconds: number;
@@ -132,6 +141,9 @@ export class TimelineView {
     this.#drawLane(playerLane, past, frame.focus, frame.focus?.self ?? null);
     this.#drawLane(cpuLane, frame.observation.opponent.timeline, frame.focus, frame.focus?.opponent ?? null);
     this.#drawPlan(playerLane, frame.plan?.selected ?? null);
+    if (frame.delay !== null) {
+      this.#drawDelay(playerLane, frame.delay);
+    }
     if (frame.hint !== null) {
       this.#drawHint(playerLane, frame.hint);
     }
@@ -166,10 +178,10 @@ export class TimelineView {
   }
 
   /** 予定がなるべく全部見えるように縮め、それでも入らなければ、選んだ予定が見える所まで送る */
-  #planningViewport(selected: number | null): Viewport {
+  #planningViewport(selected: number | null, startsAt: number | null): Viewport {
     const { frameWidth: usualWidth }: Viewport = this.#playingViewport();
     const room: number = this.#laneWidth * (1 - PLANNING_NOW_RATIO) - PLAN_END_MARGIN;
-    const length: number = Math.max(1, (this.#bars.at(-1)?.segment.endFrame ?? this.#time) - this.#time);
+    const length: number = Math.max(1, (this.#bars.at(-1)?.segment.endFrame ?? startsAt ?? this.#time) - this.#time);
     const frameWidth: number = Math.max(Math.min(usualWidth, MIN_PLANNING_FRAME_WIDTH), Math.min(usualWidth, room / length));
     const target: PlannedBar | undefined = this.#bars.find(({ index }: PlannedBar): boolean => index === selected);
     const targetEnd: number = (target?.segment.endFrame ?? this.#time) - this.#time;
@@ -177,11 +189,12 @@ export class TimelineView {
   }
 
   /** 引っ張っている間に縮尺が変わると、指と帯の端がずれていくので動かさない */
-  #moveViewport({ plan, deltaSeconds }: TimelineFrame): void {
+  #moveViewport({ plan, delay, deltaSeconds }: TimelineFrame): void {
     if (this.#drag !== null) {
       return;
     }
-    const goal: Viewport = plan === null ? this.#playingViewport() : this.#planningViewport(plan.selected);
+    const isLookingAhead: boolean = plan !== null || delay !== null;
+    const goal: Viewport = isLookingAhead ? this.#planningViewport(plan?.selected ?? null, delay?.startsAt ?? null) : this.#playingViewport();
     const current: Viewport = this.#viewport ?? goal;
     const rate: number = 1 - Math.exp(-VIEW_FOLLOW_SPEED * deltaSeconds);
     this.#viewport = {
@@ -368,6 +381,24 @@ export class TimelineView {
         this.#drawHandle(lane, segment.endFrame);
       }
     }
+  }
+
+  /** 押してから出すまでの間と、出す時刻 */
+  #drawDelay(lane: Lane, { startsAt, turn }: DelayView): void {
+    const context: CanvasRenderingContext2D = this.#surface.context;
+    const waitEnd: number = startsAt - turn;
+    const bands: readonly Band[] = [
+      { kind: 'wait', start: this.#time, end: waitEnd },
+      ...(turn > 0 ? [{ kind: 'turn', start: waitEnd, end: startsAt } as const] : []),
+    ];
+    for (const band of bands) {
+      this.#drawBand(lane, band);
+    }
+    this.#drawBandLabels(lane, bands);
+    context.fillStyle = ACCENT_COLOR;
+    context.fillRect(this.#toX(startsAt) - 1.5, lane.y, 3, lane.height);
+    const wait: number = Math.round(waitEnd - this.#time);
+    this.#drawHeaderLabel(startsAt, turn > 0 ? `${wait}F＋振り向き${turn}F後` : `${wait}F後に出す`, ACCENT_COLOR);
   }
 
   #drawHint(lane: Lane, hint: string): void {
