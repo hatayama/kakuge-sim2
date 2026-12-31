@@ -73,6 +73,8 @@ export interface TimelineFrame {
   readonly time: number;
   /** 予定を組んでいる間だけ渡す */
   readonly plan: PlanView | null;
+  /** 自分の段の、これからの所に書く案内 */
+  readonly hint: string | null;
   /** 斬られた理由として見比べる2つの行動 */
   readonly focus: ClashFocus | null;
   readonly deltaSeconds: number;
@@ -130,8 +132,8 @@ export class TimelineView {
     this.#drawLane(playerLane, past, frame.focus, frame.focus?.self ?? null);
     this.#drawLane(cpuLane, frame.observation.opponent.timeline, frame.focus, frame.focus?.opponent ?? null);
     this.#drawPlan(playerLane, frame.plan?.selected ?? null);
-    if (frame.plan?.items.length === 0) {
-      this.#drawHint(playerLane);
+    if (frame.hint !== null) {
+      this.#drawHint(playerLane, frame.hint);
     }
     this.#drawMissedImpact(frame);
     this.#drawNow();
@@ -368,13 +370,13 @@ export class TimelineView {
     }
   }
 
-  #drawHint(lane: Lane): void {
+  #drawHint(lane: Lane, hint: string): void {
     const context: CanvasRenderingContext2D = this.#surface.context;
     context.fillStyle = '#aab0cc';
     context.font = `600 12px ${FONT_FAMILY}`;
     context.textAlign = 'left';
     context.textBaseline = 'middle';
-    context.fillText(this.#isNarrow ? '行動を押すと並ぶ' : '行動を押すと、ここに並ぶ', this.#toX(this.#time) + 8, lane.y + lane.height / 2);
+    context.fillText(hint, this.#toX(this.#time) + 8, lane.y + lane.height / 2);
   }
 
   /** 引っ張れることが分かる、帯の端のつまみ */

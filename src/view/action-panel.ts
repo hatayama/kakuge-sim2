@@ -1,18 +1,31 @@
 import { MOVEMENT_RECOVERY, actionSpecOf } from '../battle/index.ts';
 import type { ActionKind, ActionSpec, AttackForecast, ForecastStep } from '../battle/index.ts';
-import { createElement } from './dom.ts';
+import { DEFAULT_MOVEMENT_FRAMES } from '../match/index.ts';
+import { createElement, isDialogOpen, setText } from './dom.ts';
 import { summarizeTravel } from './narration.ts';
 
 interface ActionButton {
   readonly kind: ActionKind;
   readonly element: HTMLButtonElement;
   readonly badge: HTMLElement;
+  readonly detail: HTMLElement;
   /** 押すとどこまで動くか。その場から動かない行動では、置かない */
   readonly travel: HTMLElement | null;
 }
 
 export interface ActionPanelHandlers {
-  readonly onAdd: (kind: ActionKind) => void;
+  readonly onChoose: (kind: ActionKind) => void;
+}
+
+export interface ActionPanelState {
+  /** 押した場合の見込みを返す。行動を選ぶ番でなければnull */
+  readonly forecastOf: ((kind: ActionKind) => ForecastStep | null) | null;
+  /** 光らせて勧めるもの */
+  readonly advised: ActionKind | null;
+  /** 押されて、今動いているもの */
+  readonly performed: ActionKind | null;
+  /** 待つ・歩くの長さを、あとから変えられるか */
+  readonly isStretchable: boolean;
 }
 
 const MOVEMENTS: readonly ActionKind[] = ['back', 'wait', 'forward'];
@@ -20,7 +33,7 @@ const TECHNIQUES: readonly ActionKind[] = ['small', 'large', 'spotDodge', 'rollF
 
 const TRAVELING_ACTIONS: readonly ActionKind[] = ['back', 'forward', 'rollForward', 'rollBack'];
 
-/** 予定に足す8つの行動ボタン。数字キーの1〜8でも足せる */
+/** 8つの行動ボタン。数字キーの1〜8でも押せる */
 export class ActionPanel {
   readonly #buttons: readonly ActionButton[];
   readonly #handlers: ActionPanelHandlers;
@@ -36,15 +49,17 @@ export class ActionPanel {
       return button;
     });
     root.append(movementGroup, techniqueGroup);
-    window.addEventListener('keydown', (event: KeyboardEvent): void => this.#addByKey(event));
+    window.addEventListener('keydown', (event: KeyboardEvent): void => this.#chooseByKey(event));
   }
 
-  /** forecastOfは、予定の最後に足した場合の見込みを返す */
-  update(isEnabled: boolean, forecastOf: (kind: ActionKind) => ForecastStep | null): void {
-    this.#isEnabled = isEnabled;
-    for (const { kind, element, badge, travel } of this.#buttons) {
-      element.setAttribute('aria-disabled', String(!isEnabled));
-      const step: ForecastStep | null = isEnabled ? forecastOf(kind) : null;
+  update({ forecastOf, advised, performed, isStretchable }: ActionPanelState): void {
+    this.#isEnabled = forecastOf !== null;
+    for (const { kind, element, badge, detail, travel } of this.#buttons) {
+      element.setAttribute('aria-disabled', String(!this.#isEnabled));
+      element.classList.toggle('action--advised', kind === advised);
+      element.classList.toggle('action--performed', kind === performed);
+      setText(detail, describe(actionSpecOf(kind), isStretchable));
+      const step: ForecastStep | null = forecastOf?.(kind) ?? null;
       const forecast: AttackForecast | null = step?.attack ?? null;
       const isShort: boolean = forecast !== null && forecast.hitFrame === null;
       element.classList.toggle('action--sure', forecast?.isSure ?? false);
@@ -60,48 +75,49 @@ export class ActionPanel {
     const spec: ActionSpec = actionSpecOf(kind);
     const element: HTMLButtonElement = createElement('button', `action action--${kind}`);
     const badge: HTMLElement = createElement('span', 'action__badge');
+    const detail: HTMLElement = createElement('span', 'action__detail');
     element.type = 'button';
     const travel: HTMLElement | null = TRAVELING_ACTIONS.includes(kind) ? createElement('span', 'action__travel') : null;
     element.append(
       createElement('kbd', 'action__key', String(key)),
       createElement('span', 'action__name', spec.label),
       ...(travel === null ? [] : [travel]),
-      createElement('span', 'action__detail', describe(spec)),
+      detail,
       badge,
     );
-    element.addEventListener('click', (): void => this.#add(kind));
-    return { kind, element, badge, travel };
+    element.addEventListener('click', (): void => this.#choose(kind));
+    return { kind, element, badge, detail, travel };
   }
 
-  #addByKey(event: KeyboardEvent): void {
-    // キーの押しっぱなしで、同じ予定がいくつも並ぶのを防ぐ
+  #chooseByKey(event: KeyboardEvent): void {
+    // キーの押しっぱなしで、同じ行動を何度も選んでしまうのを防ぐ
     if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) {
       return;
     }
-    if (document.querySelector('dialog[open]') !== null) {
+    if (isDialogOpen()) {
       return;
     }
     const button: ActionButton | undefined = this.#buttons[Number(event.key) - 1];
     if (button !== undefined) {
-      this.#add(button.kind);
+      this.#choose(button.kind);
     }
   }
 
-  #add(kind: ActionKind): void {
+  #choose(kind: ActionKind): void {
     if (this.#isEnabled) {
-      this.#handlers.onAdd(kind);
+      this.#handlers.onChoose(kind);
     }
   }
 }
 
-function describe(spec: ActionSpec): string {
+function describe(spec: ActionSpec, isStretchable: boolean): string {
   if (spec.attack !== null) {
     return `発生${spec.attack.active.first}F・${(spec.attack.reach / 100).toFixed(1)}m\n全体${spec.total}F`;
   }
   if (spec.invincible !== null) {
     return `無敵${spec.invincible.first}〜${spec.invincible.last}F\n全体${spec.total}F`;
   }
-  return `長さ自由\n＋隙${MOVEMENT_RECOVERY}F`;
+  return `${isStretchable ? '長さ自由' : `${DEFAULT_MOVEMENT_FRAMES}F`}\n＋隙${MOVEMENT_RECOVERY}F`;
 }
 
 function badgeOf({ hitFrame, isSure, isRisky }: AttackForecast): string {

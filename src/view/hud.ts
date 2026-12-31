@@ -1,16 +1,21 @@
 import type { BattleObservation } from '../battle/index.ts';
 import { DEFAULT_HP } from '../battle/index.ts';
-import { createElement } from './dom.ts';
-import { describeTurn } from './narration.ts';
+import { createElement, setText } from './dom.ts';
 
 const MESSAGE_DURATION_MS: number = 1800;
 const IS_TOUCH: boolean = window.matchMedia('(hover: none)').matches;
 
+/** 上の一言の色。自分が操作する番か、時間を戻して見せているか、ただ見ていればいいか */
+export type CaptionTone = 'mine' | 'rewound' | 'plain';
+
+export interface Caption {
+  readonly text: string;
+  readonly tone: CaptionTone;
+}
+
 export interface HudState {
   readonly observation: BattleObservation;
-  readonly isPlayerTurn: boolean;
-  /** 時間を戻して見せている間の説明。ふだんはnull */
-  readonly rewindCaption: string | null;
+  readonly caption: Caption;
   readonly now: number;
 }
 
@@ -48,8 +53,13 @@ export class Hud {
   }
 
   say(message: string, now: number): void {
-    this.#message.textContent = message;
+    setText(this.#message, message);
     this.#messageExpiresAt = now + MESSAGE_DURATION_MS;
+  }
+
+  /** clearMessage()を呼ぶか、次のsay()まで出し続ける */
+  prompt(message: string): void {
+    this.say(message, Number.POSITIVE_INFINITY);
   }
 
   clearMessage(): void {
@@ -73,13 +83,13 @@ export class Hud {
     this.#lessonHint.classList.toggle('lesson__hint--ready', isDismissible);
   }
 
-  update({ observation, isPlayerTurn, rewindCaption, now }: HudState): void {
+  update({ observation, caption, now }: HudState): void {
     this.#playerHp.value = observation.self.hp;
     this.#cpuHp.value = observation.opponent.hp;
     // 下の一言の場所に出すと、見てほしい相手の動きに被る
-    setText(this.#turn, rewindCaption ?? describeTurn(observation, isPlayerTurn));
-    this.#turn.classList.toggle('hud__turn--mine', isPlayerTurn && rewindCaption === null && observation.outcome === null);
-    this.#turn.classList.toggle('hud__turn--rewound', rewindCaption !== null);
+    setText(this.#turn, caption.text);
+    this.#turn.classList.toggle('hud__turn--mine', caption.tone === 'mine');
+    this.#turn.classList.toggle('hud__turn--rewound', caption.tone === 'rewound');
     const isStale: boolean = observation.opponent.timeline.at(-1)?.kind === 'hidden';
     setText(this.#distance, `間合い ${(observation.distance / 100).toFixed(1)}m${isStale ? '？' : ''}`);
     this.#message.classList.toggle('hud__message--visible', now < this.#messageExpiresAt);
@@ -91,11 +101,4 @@ function createHpBar(label: string): HTMLMeterElement {
   meter.max = DEFAULT_HP;
   meter.setAttribute('aria-label', label);
   return meter;
-}
-
-/** 毎フレーム書き換えると、文字の選択や読み上げが途切れるため、変わったときだけ書く */
-function setText(element: HTMLElement, text: string): void {
-  if (element.textContent !== text) {
-    element.textContent = text;
-  }
 }

@@ -237,6 +237,11 @@ button {
   font-weight: 600;
 }
 
+.tools__button--demo {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .tools__button:hover {
   background: var(--button-hover);
 }
@@ -250,6 +255,10 @@ button {
   align-items: center;
   gap: 8px;
   pointer-events: none;
+}
+
+.plan[hidden] {
+  display: none;
 }
 
 .plan__editor {
@@ -391,6 +400,12 @@ button {
   display: none;
 }
 
+.result__buttons {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .result__retry {
   padding: 12px 32px;
   border: 0;
@@ -487,6 +502,32 @@ button {
   background: #4a2230;
 }
 
+/* 次に押すとよいもの */
+.action--advised {
+  z-index: 1;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent), 0 0 16px 2px rgb(255 210 63 / 60%);
+  animation: advise 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes advise {
+  to {
+    box-shadow: 0 0 0 1px var(--accent), 0 0 4px 0 rgb(255 210 63 / 20%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .action--advised {
+    animation: none;
+  }
+}
+
+/* 押して、今動いているもの。何を選んだのか分かるように、暗くしない */
+.action--performed[aria-disabled='true'] {
+  opacity: 1;
+  border-color: var(--accent);
+}
+
 .action__key {
   position: absolute;
   left: 8px;
@@ -556,6 +597,32 @@ button {
 .help__rules {
   margin-bottom: 20px;
   padding-left: 1.2em;
+}
+
+.settings__question {
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+}
+
+.settings__label {
+  margin-bottom: 4px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.settings__option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  margin-right: 20px;
+}
+
+.settings__input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
 }
 
 .help__matchups {
@@ -802,6 +869,29 @@ button {
 
   .hud__message {
     bottom: 50px;
+  }
+
+  /* 低い画面でも、送らずに「閉じる」まで見えるようにする */
+  .settings {
+    padding: 12px 20px;
+  }
+
+  .settings h2 {
+    margin-bottom: 2px;
+    font-size: 15px;
+  }
+
+  .settings__question {
+    margin-bottom: 2px;
+  }
+
+  .settings__label {
+    margin-bottom: 0;
+    font-size: 12px;
+  }
+
+  .settings__option {
+    min-height: 40px;
   }
 
   .tools {

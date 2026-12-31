@@ -12,6 +12,7 @@ import type {
   TimelineSegment,
   Travel,
 } from '../battle/index.ts';
+import type { Advice, AdviceReason } from '../coach/index.ts';
 import type { Whiff } from '../match/index.ts';
 
 /** 0.1m刻みで表示すると、0.0mになってしまう距離 */
@@ -104,22 +105,28 @@ function distanceOf({ from, to, isEstimate }: Travel): string {
   return `${isEstimate ? '約' : ''}${toMeters(Math.abs(to - from))}`;
 }
 
-/** 今どちらの番で、相手がどんな状態かを説明する */
-export function describeTurn(observation: BattleObservation, isPlayerTurn: boolean): string {
-  if (observation.outcome !== null) {
-    return '決着';
+/** 自分の番に、相手がどんな状態かを説明する */
+export function describeOpponent({ self, opponent, frame }: BattleObservation): string {
+  if (self.isChoosing && opponent.isChoosing) {
+    return '相手も同時に動く';
   }
-  if (!isPlayerTurn) {
-    return '進行中';
-  }
-  if (observation.self.isChoosing && observation.opponent.isChoosing) {
-    return '予定を組もう：相手も同時に動く';
-  }
-  const current: TimelineSegment | undefined = observation.opponent.timeline.at(-1);
+  const current: TimelineSegment | undefined = opponent.timeline.at(-1);
   if (current === undefined || current.kind === 'hidden') {
-    return '予定を組もう：相手の動きを読め';
+    return '相手の動きを読め';
   }
-  return `予定を組もう：相手の${nameOf(current)}は残り${current.endFrame - observation.frame}F`;
+  return `相手の${nameOf(current)}は残り${current.endFrame - frame}F`;
+}
+
+/** おすすめの行動を、理由と合わせて1行にする */
+export function describeAdvice({ action, reason }: Advice): string {
+  const reasons: Readonly<Record<AdviceReason, string>> = {
+    largeSure: '相手に隙！必ず当たる',
+    smallSure: '相手に隙！必ず当たる',
+    smallReaches: '近い！先に斬る',
+    largeReaches: '大攻撃の距離！背後へ',
+    outOfReach: '遠い！様子を見る',
+  };
+  return `${reasons[reason]} → ${labelOf(action)}`;
 }
 
 function nameOf(segment: Exclude<TimelineSegment, HiddenSegment>): string {

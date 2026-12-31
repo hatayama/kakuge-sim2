@@ -1,29 +1,37 @@
+import { adviseNext, findWinningMatch } from '../coach/index.ts';
+import type { Advice } from '../coach/index.ts';
 import type { ActionKind, AttackKind, BattleEvent, BattleObservation, ForecastStep, HitEvent, Travel } from '../battle/index.ts';
 import { Match, PLAYER } from '../match/index.ts';
 import type { Footage, News, PlanItem } from '../match/index.ts';
 import { ActionPanel } from './action-panel.ts';
 import { summarizeDefeat } from './defeat-summary.ts';
 import type { SufferedHit } from './defeat-summary.ts';
-import { createElement } from './dom.ts';
-import { createHelpDialog } from './help-dialog.ts';
+import { DemoPacer } from './demo-pacer.ts';
+import { createElement, isDialogOpen } from './dom.ts';
 import { explainSufferedHit } from './hit-explanation.ts';
 import type { ClashFocus, HitExplanation } from './hit-explanation.ts';
 import { Hud } from './hud.ts';
-import { describeOutcome, describeTravel, narrateEvents, narratePassing, narrateWhiff } from './narration.ts';
+import type { Caption } from './hud.ts';
+import { describeAdvice, describeOpponent, describeOutcome, describeTravel, narrateEvents, narratePassing, narrateWhiff } from './narration.ts';
 import { PlanBar } from './plan-bar.ts';
 import type { PlanView } from './plan-layout.ts';
 import { ResultPanel } from './result-panel.ts';
+import { loadSettings, saveSettings } from './settings.ts';
+import type { Settings } from './settings.ts';
 import { StageView } from './stage-view.ts';
 import type { Destination } from './stage-view.ts';
 import { BAND_COLORS, BAND_LABELS } from './theme.ts';
 import type { BandKind } from './theme.ts';
 import { TimelineView } from './timeline-view.ts';
+import { Toolbar } from './toolbar.ts';
 
 const FRAMES_PER_SECOND: number = 60;
 /** 命中の瞬間に止める時間。大攻撃は長く止めて、一撃の重さを出す */
 const HIT_STOP_MS: Readonly<Record<AttackKind, number>> = { small: 350, large: 800 };
 /** 斬られた理由を、連打で読み飛ばさないように最低限見せる時間 */
 const LESSON_MIN_MS: number = 700;
+/** お手本の間、斬られた理由を見せておく時間 */
+const DEMO_LESSON_MS: number = 3000;
 /** タブを離れて戻ったときに、溜まった時間を一気に進めないための上限 */
 const MAX_DELTA_MS: number = 100;
 
@@ -34,15 +42,9 @@ interface Playback {
   readonly cursor: number;
 }
 
-interface Speed {
-  readonly label: string;
-  readonly rate: number;
-}
-
-const SPEEDS: readonly Speed[] = [
-  { label: '速さ：ゆっくり', rate: 0.4 },
-  { label: '速さ：ふつう', rate: 1 },
-];
+/** 1秒の動きを、何秒分ずつ進めるか */
+const SLOW_RATE: number = 0.4;
+const NORMAL_RATE: number = 1;
 
 export function mountGame(root: HTMLElement): void {
   new Game(root).start();
@@ -55,11 +57,19 @@ class Game {
   readonly #hud: Hud;
   readonly #panel: ActionPanel;
   readonly #planBar: PlanBar;
-  readonly #result: ResultPanel = new ResultPanel((): void => this.#restart());
-  #match: Match = createMatch();
+  readonly #toolbar: Toolbar;
+  readonly #result: ResultPanel = new ResultPanel({
+    onRetry: (): void => this.#restart(),
+    onDemo: (): void => this.#startDemo(),
+  });
+  #settings: Settings = loadSettings();
+  #match: Match = new Match((): number => Math.random());
   /** 直す対象に選んでいる予定 */
   #selected: number | null = null;
-  #speedIndex: number = 0;
+  /** 押してすぐ始まった、今流している行動 */
+  #performed: ActionKind | null = null;
+  /** お手本を見せている間だけある */
+  #demo: DemoPacer | null = null;
   #frozenUntil: number = 0;
   /** 斬られた理由を見せて止まっている間の、見比べる行動。止まっていなければnull */
   #lessonFocus: ClashFocus | null = null;
@@ -86,14 +96,19 @@ class Game {
       onStretch: (index: number, frames: number): void => this.#match.resize(index, frames),
     });
     this.#hud = new Hud(stageArea);
-    this.#panel = new ActionPanel(panelArea, { onAdd: (kind: ActionKind): void => this.#add(kind) });
+    this.#panel = new ActionPanel(panelArea, { onChoose: (kind: ActionKind): void => this.#choose(kind) });
     this.#planBar = new PlanBar(stageArea, {
       onStretch: (delta: number): void => this.#stretchSelected(delta),
       onSwap: (offset: 1 | -1): void => this.#swapSelected(offset),
       onRemove: (): void => this.#removeSelected(),
       onRun: (): void => this.#run(),
     });
-    stageArea.append(this.#createTools(root), this.#result.element);
+    this.#toolbar = new Toolbar(stageArea, root, this.#settings, {
+      onDemo: (): void => this.#startDemo(),
+      onRestart: (): void => this.#restart(),
+      onSettingsChange: (settings: Settings): void => this.#applySettings(settings),
+    });
+    stageArea.append(this.#result.element);
     // 止まっている間は画面のどこを押しても再開だけを行い、下にあるボタンまで押してしまわないようにする
     root.addEventListener('click', (event: MouseEvent): void => this.#resumeBy(event), { capture: true });
     window.addEventListener('keydown', (event: KeyboardEvent): void => {
@@ -116,6 +131,7 @@ class Game {
     const deltaMs: number = Math.min(MAX_DELTA_MS, now - this.#lastTick);
     this.#lastTick = now;
     this.#advance(now, deltaMs);
+    this.#advanceDemo(now);
     this.#draw(now, deltaMs / 1000);
     requestAnimationFrame((next: number): void => this.#tick(next));
   }
@@ -125,7 +141,7 @@ class Game {
       return;
     }
     const { footage, cursor }: Playback = this.#playback;
-    const goal: number = Math.min(footage.to, cursor + (deltaMs / 1000) * FRAMES_PER_SECOND * this.#speed.rate);
+    const goal: number = Math.min(footage.to, cursor + (deltaMs / 1000) * FRAMES_PER_SECOND * (this.#settings.isFast ? NORMAL_RATE : SLOW_RATE));
     for (let frame: number = Math.floor(cursor) + 1; frame <= goal; frame++) {
       this.#present(footage, frame, now);
       if (this.#isStopped(now)) {
@@ -144,14 +160,51 @@ class Game {
     }
   }
 
-  /** 止まったら、続けている途中の待つ・歩くなど、次に起きる予定をすぐ直せるように選んでおく */
-  #beginPlanning(): void {
-    this.#selected = this.#match.plan.length > 0 ? 0 : null;
+  /** おすすめの行動を、理由を読める間を取りながら続ける */
+  #advanceDemo(now: number): void {
+    if (this.#demo === null || isDialogOpen()) {
+      return;
+    }
+    if (this.#lessonFocus !== null && now >= this.#frozenUntil + DEMO_LESSON_MS) {
+      this.#endLesson();
+    }
+    if (!this.#isPlanning(now)) {
+      return;
+    }
+    const advice: Advice = adviseNext(this.#match);
+    if (this.#demo.isReady(advice.reason, now)) {
+      this.#perform(advice.action);
+    }
+    // 動き始めても、起きたことの一言に替わるまでは理由を残す
+    this.#hud.say(describeAdvice(advice), now);
   }
 
-  #add(kind: ActionKind): void {
+  /** 止まったら、続けている途中の待つ・歩くなど、次に起きる予定をすぐ直せるように選んでおく */
+  #beginPlanning(): void {
+    this.#performed = null;
+    this.#selected = !this.#isInstant && this.#match.plan.length > 0 ? 0 : null;
+  }
+
+  /** 押した行動をすぐに始めるか。お手本は、設定に関わらずこちらで見せる */
+  get #isInstant(): boolean {
+    return this.#demo !== null || !this.#settings.isPlanned;
+  }
+
+  #choose(kind: ActionKind): void {
+    if (this.#demo !== null) {
+      return;
+    }
+    if (this.#isInstant) {
+      this.#perform(kind);
+      return;
+    }
     this.#match.add(kind);
     this.#selected = this.#match.plan.length - 1;
+  }
+
+  #perform(kind: ActionKind): void {
+    this.#play(this.#match.perform(kind));
+    this.#performed = kind;
   }
 
   #stretchSelected(delta: number): void {
@@ -180,15 +233,18 @@ class Game {
 
   #run(): void {
     if (this.#isPlanning(performance.now()) && this.#match.canRun) {
-      this.#hud.clearMessage();
-      const footage: Footage | null = this.#match.run();
-      this.#playback = footage === null ? null : { footage, cursor: footage.from };
-      this.#selected = null;
+      this.#play(this.#match.run());
     }
   }
 
+  #play(footage: Footage | null): void {
+    this.#hud.clearMessage();
+    this.#playback = footage === null ? null : { footage, cursor: footage.from };
+    this.#selected = null;
+  }
+
   #editByKey(event: KeyboardEvent): void {
-    if (!this.#isPlanning(performance.now()) || document.querySelector('dialog[open]') !== null) {
+    if (this.#isInstant || !this.#isPlanning(performance.now()) || isDialogOpen()) {
       return;
     }
     const edits: Readonly<Record<string, () => void>> = {
@@ -257,7 +313,8 @@ class Game {
 
   /** 理由を見せて止まっていれば再開する。連打で読み飛ばさないよう、命中の演出が終わるまでは受け付けない */
   #resumeBy(event: Event): void {
-    if (this.#lessonFocus === null || document.querySelector('dialog[open]') !== null) {
+    // お手本は自動で再開するので、「自分で遊ぶ」をいつでも押せるようにしておく
+    if (this.#lessonFocus === null || this.#demo !== null || isDialogOpen()) {
       return;
     }
     event.preventDefault();
@@ -278,27 +335,74 @@ class Game {
     const observation: BattleObservation =
       playback === null ? this.#match.observe() : playback.footage.sceneAt(Math.floor(playback.cursor));
     const time: number = playback?.cursor ?? observation.frame;
-    const plan: PlanView | null = isPlanning
+    const isInstant: boolean = this.#isInstant;
+    const isGuided: boolean = isInstant && (this.#demo !== null || this.#settings.isGuided);
+    const advice: Advice | null = isPlanning && isGuided ? adviseNext(this.#match) : null;
+    const advised: ForecastStep | null = advice === null ? null : this.#match.forecastPerforming(advice.action);
+    const plan: PlanView | null = isPlanning && !isInstant
       ? { items: this.#match.plan, steps: this.#match.forecast(), selected: this.#selected }
       : null;
-    const plannedAttack: ForecastStep | null = plan?.steps.find(({ attack }: ForecastStep): boolean => attack !== null) ?? null;
-    this.#panel.update(isPlanning, (kind: ActionKind) => this.#match.forecastAdding(kind));
+    const upcoming: readonly ForecastStep[] = plan?.steps ?? (advised === null ? [] : [advised]);
+    this.#panel.update({
+      forecastOf: isPlanning ? this.#forecasterFor(isInstant) : null,
+      advised: advice?.action ?? null,
+      performed: this.#performed,
+      isStretchable: !isInstant,
+    });
     this.#planBar.update({
+      isShown: !isInstant,
       item: isPlanning ? (this.#selectedItem() ?? null) : null,
       canMoveEarlier: this.#canSwap(-1),
       canMoveLater: this.#canSwap(1),
       canRun: isPlanning && this.#match.canRun,
     });
     this.#stage.draw({
-      observation, time, plannedAttack, destinations: isPlanning ? this.#destinations() : [], now, deltaSeconds,
+      observation,
+      time,
+      plannedAttack: upcoming.find(({ attack }: ForecastStep): boolean => attack !== null) ?? null,
+      destinations: plan === null ? destinationsOf(advised) : this.#destinations(),
+      now,
+      deltaSeconds,
     });
     this.#timeline.draw({
-      observation, time, plan, focus: this.#lessonFocus, deltaSeconds,
+      observation, time, plan, hint: isPlanning ? this.#timelineHint(observation) : null, focus: this.#lessonFocus, deltaSeconds,
     });
-    const isRewound: boolean = playback !== null && playback.cursor < playback.footage.startedAt;
-    this.#hud.update({ observation, isPlayerTurn: isPlanning, rewindCaption: isRewound ? '相手が動き出した所から再生' : null, now });
-    this.#hud.setLessonDismissible(now >= this.#frozenUntil);
+    this.#hud.update({ observation, caption: this.#captionFor(observation, isPlanning, advice), now });
+    this.#hud.setLessonDismissible(this.#demo === null && now >= this.#frozenUntil);
     this.#showResult(observation, now);
+  }
+
+  #forecasterFor(isInstant: boolean): (kind: ActionKind) => ForecastStep | null {
+    return (kind: ActionKind): ForecastStep | null =>
+      isInstant ? this.#match.forecastPerforming(kind) : this.#match.forecastAdding(kind);
+  }
+
+  /** 続けている途中の待つ・歩くの帯があるときは、重なるので書かない */
+  #timelineHint({ runningMovement }: BattleObservation): string | null {
+    if (runningMovement !== null) {
+      return null;
+    }
+    if (this.#isInstant) {
+      return this.#demo === null ? '押すと動く' : null;
+    }
+    return this.#match.plan.length === 0 ? '行動を押すと並ぶ' : null;
+  }
+
+  #captionFor(observation: BattleObservation, isPlanning: boolean, advice: Advice | null): Caption {
+    if (observation.outcome !== null) {
+      return { text: '決着', tone: 'plain' };
+    }
+    if (this.#playback !== null && this.#playback.cursor < this.#playback.footage.startedAt) {
+      return { text: '相手が動き出した所から再生', tone: 'rewound' };
+    }
+    if (this.#demo !== null) {
+      return { text: 'お手本を再生中', tone: 'plain' };
+    }
+    if (!isPlanning) {
+      return { text: '進行中', tone: 'plain' };
+    }
+    const situation: string = advice === null ? describeOpponent(observation) : describeAdvice(advice);
+    return { text: this.#isInstant ? situation : `予定を組もう：${situation}`, tone: 'mine' };
   }
 
   #destinations(): readonly Destination[] {
@@ -318,17 +422,29 @@ class Game {
       this.#result.hide();
       return;
     }
-    const hasWon: boolean = outcome.winner === PLAYER;
-    this.#result.show(describeOutcome(outcome, PLAYER), hasWon ? null : summarizeDefeat(this.#sufferedHits));
-  }
-
-  get #speed(): Speed {
-    return SPEEDS[this.#speedIndex] as Speed;
+    const isDemo: boolean = this.#demo !== null;
+    this.#result.show({
+      text: isDemo ? 'お手本の勝ち！' : describeOutcome(outcome, PLAYER),
+      summary: outcome.winner === PLAYER ? null : summarizeDefeat(this.#sufferedHits),
+      isDemo,
+    });
   }
 
   #restart(): void {
-    this.#match = createMatch();
+    this.#begin(new Match((): number => Math.random()), null);
+    this.#promptFirstAction();
+  }
+
+  #startDemo(): void {
+    this.#begin(findWinningMatch((): number => Math.random()), new DemoPacer());
+  }
+
+  #begin(match: Match, demo: DemoPacer | null): void {
+    this.#match = match;
+    this.#demo = demo;
+    this.#toolbar.setDemo(demo !== null);
     this.#selected = null;
+    this.#performed = null;
     this.#playback = null;
     this.#sufferedHits = [];
     this.#frozenUntil = 0;
@@ -337,26 +453,35 @@ class Game {
     this.#endLesson();
   }
 
-  #createTools(root: HTMLElement): HTMLElement {
-    const tools: HTMLElement = createElement('div', 'tools');
-    const speedButton: HTMLButtonElement = createElement('button', 'tools__button', this.#speed.label);
-    const restartButton: HTMLButtonElement = createElement('button', 'tools__button', 'やり直す');
-    const helpButton: HTMLButtonElement = createElement('button', 'tools__button', '遊び方');
-    const help: HTMLDialogElement = createHelpDialog();
-    root.append(help);
-    speedButton.addEventListener('click', (): void => {
-      this.#speedIndex = (this.#speedIndex + 1) % SPEEDS.length;
-      speedButton.textContent = this.#speed.label;
-    });
-    restartButton.addEventListener('click', (): void => this.#restart());
-    helpButton.addEventListener('click', (): void => help.showModal());
-    tools.append(speedButton, restartButton, helpButton);
-    return tools;
+  /** 何を押せば始まるのかを、最初に動くまで出し続ける */
+  #promptFirstAction(): void {
+    if (!this.#settings.isPlanned) {
+      this.#hud.prompt(this.#settings.isGuided ? '光っているボタンを押すと、始まる' : '行動のボタンを押すと、始まる');
+      return;
+    }
+    this.#hud.prompt('行動のボタンを押してから「実行」で、始まる');
+  }
+
+  #applySettings(settings: Settings): void {
+    this.#settings = settings;
+    saveSettings(settings);
+    this.#selected = null;
+    if (this.#isInstant) {
+      this.#match.clear();
+    }
+    const isUntouched: boolean = this.#playback === null && this.#match.observe().frame === 0;
+    if (isUntouched && this.#demo === null) {
+      this.#promptFirstAction();
+    }
   }
 }
 
-function createMatch(): Match {
-  return new Match((): number => Math.random());
+/** おすすめの行動で着く場所 */
+function destinationsOf(step: ForecastStep | null): readonly Destination[] {
+  if (step === null || step.travel === null) {
+    return [];
+  }
+  return [{ travel: step.travel, caption: describeTravel(step.choice.action, step.travel, false) }];
 }
 
 function createLegend(): HTMLElement {

@@ -14,6 +14,8 @@ export interface PlanBarHandlers {
 }
 
 export interface PlanBarState {
+  /** 予定を組む操作のときだけ出す */
+  readonly isShown: boolean;
   /** 選んでいる予定。なければnull */
   readonly item: PlanItem | null;
   readonly canMoveEarlier: boolean;
@@ -23,6 +25,7 @@ export interface PlanBarState {
 
 /** 選んでいる予定を直すボタンと、実行ボタン */
 export class PlanBar {
+  readonly #bar: HTMLElement = createElement('div', 'plan');
   readonly #editor: HTMLElement = createElement('div', 'plan__editor');
   readonly #shorter: HTMLButtonElement = createButton('plan__button plan__button--length', '−', '1F短くする');
   readonly #longer: HTMLButtonElement = createButton('plan__button plan__button--length', '＋', '1F長くする');
@@ -46,12 +49,12 @@ export class PlanBar {
     this.#run.addEventListener('click', (): void => handlers.onRun());
     this.#editor.append(this.#shorter, label, this.#longer, this.#earlier, this.#later, this.#remove);
 
-    const bar: HTMLElement = createElement('div', 'plan');
-    bar.append(this.#editor, this.#run);
-    root.append(bar);
+    this.#bar.append(this.#editor, this.#run);
+    root.append(this.#bar);
   }
 
-  update({ item, canMoveEarlier, canMoveLater, canRun }: PlanBarState): void {
+  update({ isShown, item, canMoveEarlier, canMoveLater, canRun }: PlanBarState): void {
+    this.#bar.hidden = !isShown;
     this.#run.disabled = !canRun;
     this.#editor.hidden = item === null;
     if (item === null) {
